@@ -1,0 +1,939 @@
+// LocalStorage Store — 4-Level SM-2 SRS, Trouble Queue, Saved Dictionary Words, Custom Sets & Streak
+window.ToeicStore = (function () {
+  const STORAGE_KEY = 'toeic_vocab_v1';
+  const LEGACY_STORAGE_KEY = 'toeic_' + ['open', 'quiz'].join('') + '_v2'; // migrates legacy browser data
+  const SAVED_DICT_SET_ID = 'saved-dict-words';
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const MAX_DICT_HISTORY = 20;
+
+  function todayStr() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function defaultState() {
+    return {
+      dailyGoal: 25,
+      streak: 0,
+      xp: 0,
+      bestDashScore: 0,
+      lastStudyDate: null,
+      dailyLog: {},     // { 'YYYY-MM-DD': count }
+      vocab: {},        // { wordId: { reps, interval, ease, dueAt, status, wrongCount, favorite } }
+      trouble: {},      // { wordId: { score, wrongCount, dictErrors, speakFails, srsLapses, quizErrors, streakCorrect, lastAt } }
+      customSets: [],   // [{ id, title, titleEn, category, isCustom, isSavedDict?, words: [...] }]
+      dictHistory: [],  // up to 20 recent unique lowercase dictionary queries
+      speakingHistory: [], // [{ text, score, engine, date }]
+      weakPhonemes: {},    // { 'θ': count, 'END:t': count }
+      settings: {
+        theme: 'dark',
+        ttsRate: 1.0,
+        ttsAccent: 'en-US',
+        geminiApiKey: '',
+        useBrowserPhonemeModel: true
+      }
+    };
+  }
+
+  function isPlainObject(val) {
+    return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+  }
+
+  function sanitizeTroubleMap(rawTrouble) {
+    const clean = {};
+    if (!isPlainObject(rawTrouble)) return clean;
+    Object.keys(rawTrouble).forEach(wordId => {
+      const rec = rawTrouble[wordId];
+      if (!isPlainObject(rec)) return;
+      const score = Number(rec.score);
+      if (Number.isFinite(score) && score <= 0) return;
+      clean[wordId] = {
+        score: Number.isFinite(score) && score > 0 ? score : 2,
+        wrongCount: Math.max(0, Number(rec.wrongCount) || 0),
+        dictErrors: Math.max(0, Number(rec.dictErrors) || 0),
+        speakFails: Math.max(0, Number(rec.speakFails) || 0),
+        srsLapses: Math.max(0, Number(rec.srsLapses) || 0),
+        quizErrors: Math.max(0, Number(rec.quizErrors) || 0),
+        streakCorrect: Math.max(0, Number(rec.streakCorrect) || 0),
+        lastAt: Number(rec.lastAt) || Date.now()
+      };
+    });
+    return clean;
+  }
+
+  function sanitizeDictHistory(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const q = String(rawList[i] || '').trim().toLowerCase();
+      if (!q || seen.has(q)) continue;
+      seen.add(q);
+      out.push(q);
+      if (out.length >= MAX_DICT_HISTORY) break;
+    }
+    return out;
+  }
+
+  function sanitizeCustomSets(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter(s => isPlainObject(s) && typeof s.id === 'string' && s.id && Array.isArray(s.words))
+      .map(s => {
+        const words = s.words.filter(w => isPlainObject(w) && typeof w.id === 'string' && w.id && typeof w.word === 'string' && w.word.trim());
+        return Object.assign({}, s, {
+          title: typeof s.title === 'string' && s.title ? s.title : 'Bộ từ',
+          isCustom: true,
+          words: words.map(w => Object.assign({}, w, { meaning: typeof w.meaning === 'string' ? w.meaning : '' })),
+          count: words.length
+        });
+      });
+  }
+
+  // Strip legacy R&L fields (reading, listening, settings.showTactics) and fill new defaults
+  function normalizeState(parsed) {
+    const base = defaultState();
+    const src = isPlainObject(parsed) ? parsed : {};
+    const mergedSettings = Object.assign({}, base.settings, isPlainObject(src.settings) ? src.settings : {});
+    delete mergedSettings.showTactics;
+
+    return {
+      dailyGoal: Math.max(5, Math.min(200, Number(src.dailyGoal) || base.dailyGoal)),
+      streak: Math.max(0, Number(src.streak) || 0),
+      xp: Math.max(0, Number(src.xp) || 0),
+      bestDashScore: Math.max(0, Number(src.bestDashScore) || 0),
+      lastStudyDate: typeof src.lastStudyDate === 'string' && src.lastStudyDate ? src.lastStudyDate : null,
+      dailyLog: isPlainObject(src.dailyLog) ? Object.assign({}, src.dailyLog) : {},
+      vocab: isPlainObject(src.vocab) ? Object.assign({}, src.vocab) : {},
+      trouble: sanitizeTroubleMap(src.trouble),
+      customSets: sanitizeCustomSets(src.customSets),
+      dictHistory: sanitizeDictHistory(src.dictHistory),
+      speakingHistory: Array.isArray(src.speakingHistory) ? src.speakingHistory : [],
+      weakPhonemes: isPlainObject(src.weakPhonemes) ? Object.assign({}, src.weakPhonemes) : {},
+      settings: mergedSettings
+    };
+  }
+
+  let state = load();
+
+  function load() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (isPlainObject(parsed)) {
+          return normalizeState(parsed);
+        }
+        return defaultState();
+      }
+    } catch (_) {
+      return defaultState();
+    }
+
+    // Safe one-time migration from legacy storage key: only delete legacy key after parse + setItem succeed
+    try {
+      const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (legacyRaw) {
+        const legacyParsed = JSON.parse(legacyRaw);
+        if (isPlainObject(legacyParsed)) {
+          const migrated = normalizeState(legacyParsed);
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+          localStorage.removeItem(LEGACY_STORAGE_KEY);
+          return migrated;
+        }
+      }
+    } catch (_) {
+      // Preserve legacy key untouched on parse error or QuotaExceededError
+    }
+
+    return defaultState();
+  }
+
+  function save() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return true;
+    } catch (err) {
+      try {
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('toeic:storage-error', { detail: { name: err && err.name, message: err && err.message } }));
+        }
+      } catch (_) { /* ignore */ }
+      return false;
+    }
+  }
+
+  function recordActivity(points = 1, xpGain = 10) {
+    const today = todayStr();
+    state.dailyLog[today] = (state.dailyLog[today] || 0) + points;
+    state.xp = (state.xp || 0) + xpGain;
+
+    if (state.lastStudyDate !== today) {
+      if (state.lastStudyDate) {
+        const prev = new Date(state.lastStudyDate + 'T00:00:00');
+        const curr = new Date(today + 'T00:00:00');
+        const diffDays = Math.round((curr - prev) / DAY_MS);
+        state.streak = diffDays === 1 ? state.streak + 1 : 1;
+      } else {
+        state.streak = 1;
+      }
+      state.lastStudyDate = today;
+    }
+    save();
+  }
+
+  // Trouble Queue: tracks words missed across SRS, Quiz, Match, Context, Dictation, and Speaking
+  function recordTrouble(wordId, reason = 'quiz') {
+    const id = String(wordId || '').trim();
+    if (!id) return null;
+    if (!isPlainObject(state.trouble)) state.trouble = {};
+
+    const prev = state.trouble[id];
+    const normReason = String(reason || 'quiz').toLowerCase();
+    const entry = {
+      score: prev ? Math.min(20, (Number(prev.score) || 0) + 1) : 2,
+      wrongCount: (prev?.wrongCount || 0) + 1,
+      dictErrors: (prev?.dictErrors || 0) + (normReason === 'dictation' ? 1 : 0),
+      speakFails: (prev?.speakFails || 0) + (normReason === 'speaking' ? 1 : 0),
+      srsLapses: (prev?.srsLapses || 0) + (normReason === 'srs' ? 1 : 0),
+      quizErrors: (prev?.quizErrors || 0) + (
+        normReason === 'quiz' || normReason === 'match' || normReason === 'context' ? 1 : 0
+      ),
+      streakCorrect: 0,
+      lastAt: Date.now()
+    };
+
+    state.trouble[id] = entry;
+    save();
+    return entry;
+  }
+
+  function resolveTroubleStep(wordId, isCorrect) {
+    const id = String(wordId || '').trim();
+    if (!id) return null;
+    if (!isPlainObject(state.trouble)) state.trouble = {};
+
+    if (!isCorrect) {
+      return recordTrouble(id, 'quiz');
+    }
+
+    const entry = state.trouble[id];
+    if (!entry) return null;
+
+    entry.streakCorrect = (entry.streakCorrect || 0) + 1;
+    entry.score = (Number(entry.score) || 1) - 1;
+    entry.lastAt = Date.now();
+
+    if (entry.streakCorrect >= 2 || entry.score <= 0) {
+      delete state.trouble[id];
+      save();
+      return { graduated: true };
+    }
+
+    save();
+    return entry;
+  }
+
+  function getTroubleQueue(limit = 30) {
+    const maxItems = (limit === undefined || limit === null) ? 30 : Math.max(0, Number(limit) || 0);
+    if (maxItems === 0) return [];
+
+    const troubleMap = state.trouble || {};
+    const keys = Object.keys(troubleMap);
+    if (!keys.length) return [];
+
+    const wordById = new Map();
+    getAllWords().forEach(w => {
+      if (w && w.id) wordById.set(w.id, w);
+    });
+
+    return keys
+      .map(id => ({ word: wordById.get(id), rec: troubleMap[id] }))
+      .filter(item => Boolean(item.word && item.rec))
+      .sort((a, b) => (b.rec.score - a.rec.score) || (b.rec.lastAt - a.rec.lastAt))
+      .slice(0, maxItems)
+      .map(item => item.word);
+  }
+
+  function getTroubleStats() {
+    const validIds = new Set();
+    getAllWords().forEach(w => {
+      if (w && w.id) validIds.add(w.id);
+    });
+
+    const troubleMap = state.trouble || {};
+    let total = 0;
+    let dictErrors = 0;
+    let speakFails = 0;
+    let srsLapses = 0;
+    let quizErrors = 0;
+
+    Object.keys(troubleMap).forEach(id => {
+      if (!validIds.has(id)) return;
+      const rec = troubleMap[id];
+      if (!rec) return;
+      total += 1;
+      dictErrors += rec.dictErrors || 0;
+      speakFails += rec.speakFails || 0;
+      srsLapses += rec.srsLapses || 0;
+      quizErrors += rec.quizErrors || 0;
+    });
+
+    return {
+      total,
+      dictErrors,
+      speakFails,
+      srsLapses,
+      quizErrors
+    };
+  }
+
+  // 4-level SM-2 SRS: 'again' | 'hard' | 'good' | 'easy'
+  function reviewVocab(wordId, quality, opts = {}) {
+    const now = Date.now();
+    const prev = state.vocab[wordId] || {
+      reps: 0,
+      interval: 0,
+      ease: 2.5,
+      dueAt: 0,
+      status: 'new',
+      wrongCount: 0,
+      favorite: false
+    };
+
+    const next = Object.assign({}, prev);
+    if (quality === 'again') {
+      next.reps = 0;
+      next.interval = 0;
+      next.ease = Math.max(1.3, next.ease - 0.25);
+      next.dueAt = now + 5 * 60 * 1000; // 5 minutes
+      next.status = 'learning';
+      next.wrongCount = (next.wrongCount || 0) + 1;
+    } else if (quality === 'hard') {
+      next.reps = Math.max(1, next.reps);
+      next.interval = next.interval ? Math.max(1, Math.round(next.interval * 1.2)) : 0.5;
+      next.ease = Math.max(1.3, next.ease - 0.15);
+      next.dueAt = now + next.interval * DAY_MS;
+      next.status = 'learning';
+    } else if (quality === 'good') {
+      next.reps += 1;
+      if (next.reps === 1) next.interval = 1;
+      else if (next.reps === 2) next.interval = 4;
+      else next.interval = Math.round(next.interval * next.ease);
+      next.dueAt = now + next.interval * DAY_MS;
+      next.status = next.reps >= 2 ? 'mastered' : 'learning';
+    } else if (quality === 'easy') {
+      next.reps += 2;
+      next.ease = Math.min(3.0, next.ease + 0.15);
+      next.interval = next.reps <= 2 ? 4 : Math.round(next.interval * next.ease * 1.3);
+      next.dueAt = now + next.interval * DAY_MS;
+      next.status = 'mastered';
+    }
+
+    state.vocab[wordId] = next;
+
+    if (!opts || !opts.skipTrouble) {
+      if (quality === 'again' || quality === 'hard') {
+        recordTrouble(wordId, 'srs');
+      } else if (quality === 'good' || quality === 'easy') {
+        resolveTroubleStep(wordId, true);
+      }
+    }
+
+    recordActivity(1, quality === 'again' ? 4 : 12);
+    return next;
+  }
+
+  function toggleFavorite(wordId) {
+    const prev = state.vocab[wordId] || {
+      reps: 0, interval: 0, ease: 2.5, dueAt: 0, status: 'new', wrongCount: 0, favorite: false
+    };
+    prev.favorite = !prev.favorite;
+    state.vocab[wordId] = prev;
+    save();
+    return prev.favorite;
+  }
+
+  function toggleMastered(wordId) {
+    const now = Date.now();
+    const prev = state.vocab[wordId] || {
+      reps: 0, interval: 0, ease: 2.5, dueAt: 0, status: 'new', wrongCount: 0, favorite: false
+    };
+    const next = Object.assign({}, prev);
+    if (next.status === 'mastered') {
+      next.status = 'learning';
+      next.reps = 1;
+      next.interval = 1;
+      next.dueAt = now + DAY_MS;
+    } else {
+      next.status = 'mastered';
+      next.reps = Math.max(2, (next.reps || 0) + 2);
+      next.interval = Math.max(7, next.interval || 7);
+      next.dueAt = now + next.interval * DAY_MS;
+      resolveTroubleStep(wordId, true);
+      recordActivity(1, 10);
+    }
+    state.vocab[wordId] = next;
+    save();
+    return next.status === 'mastered';
+  }
+
+  function recordQuizVocab(wordId, isCorrect, reason = 'quiz') {
+    const next = reviewVocab(wordId, isCorrect ? 'good' : 'again', { skipTrouble: true });
+    if (isCorrect) {
+      resolveTroubleStep(wordId, true);
+    } else {
+      recordTrouble(wordId, reason || 'quiz');
+    }
+    return next;
+  }
+
+  function recordDashScore(score) {
+    if (score > (state.bestDashScore || 0)) {
+      state.bestDashScore = score;
+    }
+    if (score > 0) recordActivity(1, Math.min(80, score * 2));
+    else save();
+  }
+
+  function recordSpeakingResult(targetText, report) {
+    if (!report || typeof report.overallScore !== 'number') return;
+    state.speakingHistory = state.speakingHistory || [];
+    state.speakingHistory.unshift({
+      text: String(targetText || '').slice(0, 120),
+      score: report.overallScore,
+      engine: report.engine || 'local-ipa',
+      date: todayStr()
+    });
+    if (state.speakingHistory.length > 25) state.speakingHistory.length = 25;
+
+    state.weakPhonemes = state.weakPhonemes || {};
+    (report.words || []).forEach(w => {
+      (w.phonemes || []).forEach((ph, idx, arr) => {
+        if (!ph.isStress && (ph.status === 'miss' || ph.status === 'warn')) {
+          const isEnd = idx === arr.length - 1;
+          const key = isEnd ? `END:${ph.symbol}` : ph.symbol;
+          state.weakPhonemes[key] = (state.weakPhonemes[key] || 0) + (ph.status === 'miss' ? 2 : 1);
+        }
+      });
+    });
+    recordActivity(1, report.overallScore >= 80 ? 18 : 10);
+  }
+
+  function getWeakPhonemes(limit = 6) {
+    const map = state.weakPhonemes || {};
+    return Object.entries(map)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit)
+      .map(([key, count]) => ({
+        key,
+        symbol: key.startsWith('END:') ? key.slice(4) : key,
+        isEnding: key.startsWith('END:'),
+        count
+      }));
+  }
+
+  // Encode custom set cleanly into shareable URL hash payload
+  function encodeCustomSetShare(setObj) {
+    const payload = {
+      t: setObj.title,
+      w: (setObj.words || []).slice(0, 80).map(x => [x.word, x.pos || 'n', x.ipa || '', x.meaning])
+    };
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    let bin = '';
+    bytes.forEach(b => { bin += String.fromCharCode(b); });
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function importSharedSetPayload(encoded) {
+    let b64 = String(encoded || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4) b64 += '=';
+    const bin = atob(b64);
+    const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+    const parsed = JSON.parse(new TextDecoder().decode(bytes));
+    if (!parsed || !parsed.t || !Array.isArray(parsed.w) || !parsed.w.length) {
+      throw new Error('Link chia sẻ bộ từ không hợp lệ.');
+    }
+    const rows = parsed.w
+      .filter(row => Array.isArray(row) && row[0] && row[3])
+      .map(row => ({ word: String(row[0]).trim(), pos: String(row[1] || 'n').trim(), ipa: String(row[2] || '').trim(), meaning: String(row[3]).trim() }));
+    return commitCustomSet(`${String(parsed.t).trim()} (Chia sẻ)`, rows);
+  }
+
+  function addCustomSet(title, rawLines) {
+    const cleanTitle = String(title || '').trim();
+    if (!cleanTitle) throw new Error('Vui lòng nhập tên bộ từ.');
+    const lines = String(rawLines || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const rows = [];
+    lines.forEach(line => {
+      // Support: "Word | meaning", "Word | ipa | meaning", "Word - meaning", or "Word | pos | ipa | meaning"
+      let parts = line.includes('|') ? line.split('|').map(s => s.trim()) : line.split(/\s+[-–:]\s+/).map(s => s.trim());
+      if (parts.length < 2 || !parts[0] || !parts[parts.length - 1]) return;
+      const word = parts[0];
+      let pos = 'n';
+      let ipa = '';
+      let meaning = parts[parts.length - 1];
+      if (parts.length === 3) {
+        ipa = parts[1].startsWith('/') ? parts[1] : '';
+        if (!ipa) pos = parts[1];
+      } else if (parts.length >= 4) {
+        pos = parts[1];
+        ipa = parts[2];
+        meaning = parts[3];
+      }
+      rows.push({ word, pos, ipa, meaning });
+    });
+    return commitCustomSet(cleanTitle, rows);
+  }
+
+  function commitCustomSet(cleanTitle, rows) {
+    const setId = `custom-${Date.now()}`;
+    const words = [];
+    rows.forEach((row, idx) => {
+      const { word, pos, ipa, meaning } = row;
+      const pair = window.ToeicIPA && typeof window.ToeicIPA.resolvePair === 'function'
+        ? window.ToeicIPA.resolvePair(word, pos, ipa, '')
+        : { ipaUS: ipa, ipaUK: ipa };
+      words.push({
+        id: `${setId}_w${idx + 1}`,
+        setId,
+        topic: `${cleanTitle} (Bộ tự tạo)`,
+        topicVi: cleanTitle,
+        topicEn: 'Custom',
+        category: 'Bộ từ của tôi',
+        word,
+        pos,
+        ipa: ipa || pair.ipaUS || '',
+        ipaUS: pair.ipaUS || ipa || '',
+        ipaUK: pair.ipaUK || ipa || '',
+        meaning,
+        example: `Please use "${word}" in your daily TOEIC practice.`,
+        spokenText: word
+      });
+    });
+
+    if (!words.length) {
+      throw new Error('Không tìm thấy dòng hợp lệ. Hãy nhập theo dạng: Từ tiếng Anh | Nghĩa tiếng Việt');
+    }
+
+    const newSet = {
+      id: setId,
+      title: cleanTitle,
+      titleEn: 'Custom Set',
+      category: 'Bộ từ của tôi',
+      isCustom: true,
+      count: words.length,
+      words
+    };
+    state.customSets.unshift(newSet);
+    save();
+    return newSet;
+  }
+
+  function deleteCustomSet(setId) {
+    // Protect the managed Saved Dictionary Words container from accidental deletion
+    if (setId === SAVED_DICT_SET_ID) return false;
+    const removedSet = (state.customSets || []).find(s => s.id === setId);
+    state.customSets = (state.customSets || []).filter(s => s.id !== setId);
+    if (removedSet && Array.isArray(removedSet.words) && isPlainObject(state.trouble)) {
+      removedSet.words.forEach(w => {
+        if (w && w.id) delete state.trouble[w.id];
+      });
+    }
+    if (removedSet && Array.isArray(removedSet.words) && isPlainObject(state.vocab)) {
+      const kept = new Set();
+      state.customSets.forEach(s => (s.words || []).forEach(w => { if (w && w.id) kept.add(w.id); }));
+      removedSet.words.forEach(w => {
+        if (w && w.id && !kept.has(w.id)) delete state.vocab[w.id];
+      });
+    }
+    save();
+    return Boolean(removedSet);
+  }
+
+  // Saved Dictionary Words & Lookup History
+  function slugifyWord(wordText) {
+    return String(wordText || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'word';
+  }
+
+  function normalizePosShort(rawPos) {
+    const p = String(rawPos || '').trim().toLowerCase();
+    if (!p) return 'word';
+    if (p === 'noun' || p === 'n') return 'n';
+    if (p === 'verb' || p === 'v') return 'v';
+    if (p === 'adjective' || p === 'adj') return 'adj';
+    if (p === 'adverb' || p === 'adv') return 'adv';
+    if (p === 'preposition' || p === 'prep') return 'prep';
+    if (p === 'conjunction' || p === 'conj') return 'conj';
+    if (p === 'pronoun' || p === 'pron') return 'pron';
+    if (p === 'interjection' || p === 'interj') return 'interj';
+    return p;
+  }
+
+  function getSavedDictSet(createIfMissing = false) {
+    if (!Array.isArray(state.customSets)) state.customSets = [];
+    let setObj = state.customSets.find(s => s && s.id === SAVED_DICT_SET_ID);
+    if (!setObj && createIfMissing) {
+      setObj = {
+        id: SAVED_DICT_SET_ID,
+        title: 'Từ đã lưu từ Từ điển',
+        titleEn: 'Saved Dictionary Words',
+        category: 'Bộ từ của tôi',
+        isCustom: true,
+        isSavedDict: true,
+        count: 0,
+        words: []
+      };
+      state.customSets.unshift(setObj);
+    }
+    return setObj || null;
+  }
+
+  function buildSavedWordItem(entry) {
+    const wordText = String((entry && entry.word) || entry || '').trim();
+    const slug = slugifyWord(wordText);
+    const id = `dict_${slug}`;
+
+    let toeicMatch = entry && entry.toeicMatch ? entry.toeicMatch : null;
+    if (!toeicMatch && Array.isArray(window.TOEIC_VOCAB)) {
+      const low = wordText.toLowerCase();
+      toeicMatch = window.TOEIC_VOCAB.find(w => String(w.word || '').trim().toLowerCase() === low) || null;
+    }
+
+    const firstMeaning = Array.isArray(entry?.meanings) ? entry.meanings[0] : null;
+    const firstDefObj = Array.isArray(firstMeaning?.definitions) ? firstMeaning.definitions[0] : null;
+
+    const pos = String(
+      (toeicMatch && toeicMatch.pos) ||
+      normalizePosShort(firstMeaning?.partOfSpeech || entry?.pos || 'word')
+    ).trim() || 'word';
+
+    const rawIpaUs = String(
+      (toeicMatch && (toeicMatch.ipaUS || toeicMatch.ipa)) ||
+      entry?.ipaUS ||
+      entry?.ipaUs ||
+      entry?.ipa ||
+      ''
+    ).trim();
+    const rawIpaUk = String(
+      (toeicMatch && toeicMatch.ipaUK) ||
+      entry?.ipaUK ||
+      entry?.ipaUk ||
+      ''
+    ).trim();
+    const pairIpa = window.ToeicIPA && typeof window.ToeicIPA.resolvePair === 'function'
+      ? window.ToeicIPA.resolvePair(wordText, pos, rawIpaUs, rawIpaUk)
+      : { ipaUS: rawIpaUs, ipaUK: rawIpaUk };
+    const ipaUS = pairIpa.ipaUS || rawIpaUs || '/—/';
+    const ipaUK = pairIpa.ipaUK || rawIpaUk || ipaUS;
+    const ipa = ipaUS;
+
+    let meaning = String((toeicMatch && toeicMatch.meaning) || entry?.viMeaning || '').trim();
+    if (!meaning) {
+      const engDef = String(firstDefObj?.definition || entry?.meaning || '').trim();
+      if (engDef) {
+        meaning = engDef.length > 160 ? `${engDef.slice(0, 157)}...` : engDef;
+      } else {
+        meaning = `Từ tiếng Anh (${pos})`;
+      }
+    }
+
+    let example = String((toeicMatch && toeicMatch.example) || entry?.example || '').trim();
+    if (!example && Array.isArray(entry?.meanings)) {
+      for (let i = 0; i < entry.meanings.length && !example; i++) {
+        const defs = entry.meanings[i]?.definitions || [];
+        for (let j = 0; j < defs.length; j++) {
+          if (defs[j] && defs[j].example) {
+            example = String(defs[j].example).trim();
+            break;
+          }
+        }
+      }
+    }
+    if (!example) {
+      example = `Practice using "${wordText}" in your daily TOEIC vocabulary study.`;
+    }
+
+    return {
+      id,
+      setId: SAVED_DICT_SET_ID,
+      topic: 'Từ đã lưu từ Từ điển',
+      topicVi: 'Từ đã lưu từ Từ điển',
+      topicEn: 'Saved Dictionary Words',
+      category: 'Bộ từ của tôi',
+      word: wordText,
+      pos,
+      ipa,
+      ipaUS,
+      ipaUK,
+      meaning,
+      example,
+      spokenText: wordText,
+      savedAt: Date.now()
+    };
+  }
+
+  function saveDictionaryWord(entry) {
+    const wordText = String((entry && entry.word) || entry || '').trim();
+    if (!wordText) {
+      throw new Error('Không có từ hợp lệ để lưu.');
+    }
+
+    const setObj = getSavedDictSet(true);
+    if (!Array.isArray(setObj.words)) setObj.words = [];
+    const wordItem = buildSavedWordItem(entry);
+    const low = wordText.toLowerCase();
+    const existingIdx = setObj.words.findIndex(w => w.id === wordItem.id || String(w.word || '').trim().toLowerCase() === low);
+
+    if (existingIdx >= 0) {
+      setObj.words[existingIdx] = Object.assign({}, setObj.words[existingIdx], wordItem);
+    } else {
+      setObj.words.unshift(wordItem);
+    }
+    setObj.count = setObj.words.length;
+    save();
+    return { saved: true, wordItem, setObj };
+  }
+
+  function removeSavedDictionaryWord(wordText) {
+    const clean = String(wordText || '').trim();
+    if (!clean) return false;
+    const setObj = getSavedDictSet(false);
+    if (!setObj || !Array.isArray(setObj.words)) return false;
+
+    const targetId = `dict_${slugifyWord(clean)}`;
+    const low = clean.toLowerCase();
+    const before = setObj.words.length;
+    setObj.words = setObj.words.filter(w => w.id !== targetId && String(w.word || '').trim().toLowerCase() !== low);
+    if (setObj.words.length === before) return false;
+
+    setObj.count = setObj.words.length;
+    if (isPlainObject(state.trouble)) {
+      delete state.trouble[targetId];
+    }
+    save();
+    return true;
+  }
+
+  function isDictionaryWordSaved(wordText) {
+    const clean = String(wordText || '').trim();
+    if (!clean) return false;
+    const setObj = getSavedDictSet(false);
+    if (!setObj || !Array.isArray(setObj.words)) return false;
+
+    const targetId = `dict_${slugifyWord(clean)}`;
+    const low = clean.toLowerCase();
+    return setObj.words.some(w => w.id === targetId || String(w.word || '').trim().toLowerCase() === low);
+  }
+
+  function recordDictHistory(word) {
+    const clean = String(word || '').trim().toLowerCase();
+    if (!clean) return getDictHistory();
+    const next = [clean, ...(state.dictHistory || []).filter(w => w !== clean)].slice(0, MAX_DICT_HISTORY);
+    state.dictHistory = next;
+    save();
+    return next.slice();
+  }
+
+  function getDictHistory() {
+    return Array.isArray(state.dictHistory) ? state.dictHistory.slice(0, MAX_DICT_HISTORY) : [];
+  }
+
+  function getAllSets() {
+    return [...(state.customSets || []), ...(window.TOEIC_SETS || [])];
+  }
+
+  function getAllWords() {
+    const customWords = (state.customSets || []).flatMap(s => s.words || []);
+    return [...customWords, ...(window.TOEIC_VOCAB || [])];
+  }
+
+  function getSetById(setId) {
+    if (setId === 'virtual-starred') {
+      const words = getAllWords().filter(w => state.vocab[w.id]?.favorite);
+      return { id: 'virtual-starred', title: 'Từ đã gắn sao', titleEn: 'Starred Words', category: 'Bộ từ của tôi', isVirtual: true, count: words.length, words };
+    }
+    if (setId === 'virtual-weak') {
+      const words = getTroubleQueue(Infinity);
+      return { id: 'virtual-weak', title: 'Từ hay sai cần ôn kỹ', titleEn: 'Trouble Words', category: 'Bộ từ của tôi', isVirtual: true, count: words.length, words };
+    }
+    if (setId === SAVED_DICT_SET_ID) {
+      const existing = getSavedDictSet(false);
+      if (existing) return existing;
+      return {
+        id: SAVED_DICT_SET_ID,
+        title: 'Từ đã lưu từ Từ điển',
+        titleEn: 'Saved Dictionary Words',
+        category: 'Bộ từ của tôi',
+        isCustom: true,
+        isSavedDict: true,
+        count: 0,
+        words: []
+      };
+    }
+    return getAllSets().find(s => s.id === setId) || null;
+  }
+
+  function getSetProgress(set) {
+    const words = set.words || [];
+    let mastered = 0;
+    let learning = 0;
+    let starred = 0;
+    words.forEach(w => {
+      const rec = state.vocab[w.id];
+      if (!rec) return;
+      if (rec.status === 'mastered') mastered++;
+      else if (rec.status === 'learning') learning++;
+      if (rec.favorite) starred++;
+    });
+    const pct = words.length ? Math.round((mastered / words.length) * 100) : 0;
+    return { total: words.length, mastered, learning, starred, pct };
+  }
+
+  function updateSettings(patch) {
+    const nextSettings = Object.assign({}, state.settings, patch);
+    delete nextSettings.showTactics;
+    state.settings = nextSettings;
+    save();
+  }
+
+  function setDailyGoal(goal) {
+    state.dailyGoal = Math.max(5, Math.min(200, Number(goal) || 25));
+    save();
+  }
+
+  function getStats() {
+    const allWords = getAllWords();
+    const now = Date.now();
+    let mastered = 0;
+    let learning = 0;
+    let dueCount = 0;
+    let starredCount = 0;
+
+    allWords.forEach(w => {
+      const rec = state.vocab[w.id];
+      if (!rec) return;
+      if (rec.status === 'mastered') mastered++;
+      else if (rec.status === 'learning') learning++;
+      if (rec.dueAt > 0 && rec.dueAt <= now) dueCount++;
+      if (rec.favorite) starredCount++;
+    });
+
+    const validIds = new Set();
+    allWords.forEach(w => {
+      if (w && w.id) validIds.add(w.id);
+    });
+    const troubleCount = Object.keys(state.trouble || {}).filter(id => validIds.has(id)).length;
+    const savedDictSet = getSavedDictSet(false);
+    const savedDictCount = savedDictSet && Array.isArray(savedDictSet.words) ? savedDictSet.words.length : 0;
+    const today = todayStr();
+
+    return {
+      totalSets: (window.TOEIC_SETS || []).length,
+      customSetCount: (state.customSets || []).length,
+      totalVocab: allWords.length,
+      mastered,
+      learning,
+      dueCount,
+      starredCount,
+      weakCount: troubleCount,
+      troubleCount,
+      savedDictCount,
+      todayCount: state.dailyLog[today] || 0,
+      dailyGoal: state.dailyGoal,
+      streak: state.streak,
+      xp: state.xp || 0,
+      bestDashScore: state.bestDashScore || 0
+    };
+  }
+
+  function getAudioCacheStats() {
+    const empty = { count: 0, verifiedHumanCount: 0, unverifiedCount: 0, bytes: 0 };
+    try {
+      const raw = localStorage.getItem('toeic_dict_audio_cache_v2');
+      if (!raw) return empty;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return empty;
+      const entries = Object.values(parsed);
+      let verifiedHumanCount = 0;
+      let unverifiedCount = 0;
+      entries.forEach(entry => {
+        if (entry && entry.verifiedHuman) verifiedHumanCount += 1;
+        else unverifiedCount += 1;
+      });
+      return {
+        count: entries.length,
+        verifiedHumanCount,
+        unverifiedCount,
+        bytes: raw.length
+      };
+    } catch (_) {
+      return empty;
+    }
+  }
+
+  // Export JSON suitable for saving as toeic-vocab-backup-YYYY-MM-DD.json
+  function exportJson() {
+    return JSON.stringify(state, null, 2);
+  }
+
+  function importJson(jsonStr) {
+    const parsed = JSON.parse(jsonStr);
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.vocab)) {
+      throw new Error('File sao lưu không hợp lệ.');
+    }
+    state = normalizeState(parsed);
+    save();
+    return state;
+  }
+
+  function resetAll() {
+    const keepKey = state.settings.geminiApiKey;
+    const keepTheme = state.settings.theme;
+    state = defaultState();
+    state.settings.geminiApiKey = keepKey;
+    state.settings.theme = keepTheme;
+    save();
+    return state;
+  }
+
+  return {
+    getState: () => state,
+    reviewVocab,
+    toggleFavorite,
+    toggleMastered,
+    recordQuizVocab,
+    recordDashScore,
+    recordTrouble,
+    resolveTroubleStep,
+    getTroubleQueue,
+    getTroubleStats,
+    saveDictionaryWord,
+    removeSavedDictionaryWord,
+    isDictionaryWordSaved,
+    recordDictHistory,
+    getDictHistory,
+    recordSpeakingResult,
+    getWeakPhonemes,
+    encodeCustomSetShare,
+    importSharedSetPayload,
+    addCustomSet,
+    deleteCustomSet,
+    getAllSets,
+    getAllWords,
+    getSetById,
+    getSetProgress,
+    updateSettings,
+    setDailyGoal,
+    getStats,
+    getAudioCacheStats,
+    exportJson,
+    importJson,
+    resetAll
+  };
+})();
