@@ -842,7 +842,7 @@ window.ToeicDictionary = (function () {
       meanings: capMeanings(baseEntry.meanings),
       toeicMatch: toeicMatch || null,
       toeicSuggestions: Array.isArray(toeicSuggestions) ? toeicSuggestions.slice(0, 12) : [],
-      spellSuggestions: toeicMatch ? [] : findSpellSuggestions(baseEntry.word, 4),
+      spellSuggestions: [],
       isSaved: savedCheck,
       cachedAt: baseEntry.cachedAt || Date.now()
     };
