@@ -389,7 +389,7 @@
     if (p.startsWith('adj')) {
       return pick([
         `This ${lower} detail is important for our quarterly plan.`,
-        `The supervisor highlighted a ${lower} update in today's memo.`,
+        `The supervisor highlighted ${(/^[aeiou]/i.test(lower) && !/^(uni|use|eur|one)/i.test(lower)) ? 'an' : 'a'} ${lower} update in today's memo.`,
         `Clients appreciated the ${lower} approach proposed by our department.`
       ]);
     }

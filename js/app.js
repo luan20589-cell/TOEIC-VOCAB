@@ -995,6 +995,10 @@
     ui.spkTipCardId = '';
     if (mode !== 'overview') initSetMode(setObj, mode);
     render();
+    if (mode === 'overview' && ui.fcWords[0]) {
+      const firstFc = ui.fcWords[0];
+      speakUS(firstFc.word, { pos: firstFc.pos || '', ipa: firstFc.ipaUS || firstFc.ipa || '' });
+    }
     window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
@@ -1040,6 +1044,8 @@
       ui.fcFlipped = false;
       ui.fcMicResult = null;
       ui.fcFamilyPreview = null;
+      const firstFc = ui.fcWords[ui.fcIndex];
+      if (firstFc) speakUS(firstFc.word, { pos: firstFc.pos || '', ipa: firstFc.ipaUS || firstFc.ipa || '' });
       return;
     }
 
@@ -1054,6 +1060,8 @@
       ui.fcRecording = false;
       ui.fcGrading = false;
       ui.fcFamilyPreview = null;
+      const firstSrs = ui.fcWords[0];
+      if (firstSrs) speakUS(firstSrs.word, { pos: firstSrs.pos || '', ipa: firstSrs.ipaUS || firstSrs.ipa || '' });
       return;
     }
 
@@ -1455,6 +1463,8 @@
   function flipActiveFlashcard(nextState) {
     ui.fcFlipped = typeof nextState === 'boolean' ? nextState : !ui.fcFlipped;
     ui.fcFamilyPreview = null;
+    const prevBox = document.getElementById('fc-family-preview-box');
+    if (prevBox) prevBox.remove();
     const flipEl = document.getElementById('fc-flip-card');
     if (flipEl) {
       flipEl.classList.toggle('is-flipped', ui.fcFlipped);
@@ -1517,6 +1527,20 @@
       </div>
     `;
 
+    const familyPreviewHtml = activePreview ? `
+      <div id="fc-family-preview-box" class="fc-family-preview">
+        <div style="min-width:0; flex:1 1 200px;">
+          <strong>${esc(activePreview.word)}</strong> <span class="badge badge-neutral">(${esc(activePreview.pos)})</span>
+          ${renderDualIpaRows(activePreview, { compact: true, inline: true })}
+          <div style="color:var(--text-secondary); margin-top:4px;">${esc(activePreview.meaning)}</div>
+        </div>
+        <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
+          ${previewInSet ? `<button type="button" class="btn btn-primary btn-sm" data-action="jump-fc-word" data-id="${activePreview.id}">Tới thẻ</button>` : ''}
+          <button type="button" class="btn btn-ghost btn-sm" data-action="close-family-preview" aria-label="Đóng xem trước">Đóng</button>
+        </div>
+      </div>
+    ` : '';
+
     return `
       <section class="flashcard-stage" aria-label="Thẻ ghi nhớ Flashcard">
         ${(ui.fcRecording || ui.fcGrading || ui.phonemeModelStatus?.state === 'loading' || ui.phonemeModelStatus?.state === 'error') ? renderAiEngineSlot() : ''}
@@ -1547,7 +1571,6 @@
                     </button>
                   `}
                 </div>
-                ${micHtml}
               </div>
 
               ${(collocs.length || familyPeers.length) ? `
@@ -1566,19 +1589,6 @@
                           ${esc(peer.word)} (${esc(peer.pos)})
                         </button>
                       `).join('')}
-                    </div>
-                  ` : ''}
-                  ${activePreview ? `
-                    <div class="fc-family-preview">
-                      <div style="min-width:0; flex:1 1 200px;">
-                        <strong>${esc(activePreview.word)}</strong> <span class="badge badge-neutral">(${esc(activePreview.pos)})</span>
-                        ${renderDualIpaRows(activePreview, { compact: true, inline: true })}
-                        <div style="color:var(--text-secondary); margin-top:4px;">${esc(activePreview.meaning)}</div>
-                      </div>
-                      <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
-                        ${previewInSet ? `<button type="button" class="btn btn-primary btn-sm" data-action="jump-fc-word" data-id="${activePreview.id}">Tới thẻ</button>` : ''}
-                        <button type="button" class="btn btn-ghost btn-sm" data-action="close-family-preview" aria-label="Đóng xem trước">Đóng</button>
-                      </div>
                     </div>
                   ` : ''}
                 </div>
@@ -1608,6 +1618,8 @@
             </div>
           </div>
         </div>
+
+        <div class="fc-below-card">${micHtml}${familyPreviewHtml}</div>
 
         ${renderAudioStatusSlot()}
 
@@ -2899,6 +2911,12 @@
               <p class="fc-hint">Nhấp / Space để lật thẻ</p>
             </div>
             <div class="fc-face fc-face-back">
+              <div class="fc-top">
+                <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
+                  <strong>${esc(w.word)}</strong>
+                  <span class="badge badge-neutral">(${esc(w.pos)})</span>
+                </div>
+              </div>
               <div class="fc-back-body">
                 <p class="fc-meaning">${esc(w.meaning)}</p>
                 <div id="fc-back-examples" data-word-id="${esc(w.id)}">${renderBackExamplesInner(w)}</div>
@@ -4083,6 +4101,9 @@
     ui.fcMicResult = null;
     ui.fcRecording = false;
     ui.fcGrading = false;
+    ui.fcFamilyPreview = null;
+    const firstSrs = ui.fcWords[0];
+    if (firstSrs) speakUS(firstSrs.word, { pos: firstSrs.pos || '', ipa: firstSrs.ipaUS || firstSrs.ipa || '' });
   }
 
   function renderGlobalSRS() {
@@ -4495,12 +4516,17 @@
           ui.fcMicResult = null;
           ui.fcRecording = false;
           ui.fcGrading = false;
+          ui.fcFamilyPreview = null;
           ui.listMicWordId = null;
           ui.listMicResult = null;
           ui.listMicRecording = false;
           ui.listMicGrading = false;
           ui.spkTipPhoneme = null;
           ui.spkTipCardId = '';
+          render();
+          const firstFc = ui.fcWords[0];
+          if (firstFc) speakUS(firstFc.word, { pos: firstFc.pos || '', ipa: firstFc.ipaUS || firstFc.ipa || '' });
+          return;
         } else {
           initSetMode(setObj, btn.dataset.mode);
         }
