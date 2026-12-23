@@ -844,6 +844,80 @@
     if (mobileStreakPill) {
       mobileStreakPill.textContent = `${stats.streak}d • ${stats.todayCount}/${stats.dailyGoal}`;
     }
+
+    updateSyncBadge();
+  }
+
+  function updateSyncBadge() {
+    const dot = document.getElementById('sidebar-sync-dot');
+    const lbl = document.getElementById('sidebar-sync-label');
+    if (!dot || !lbl || !window.ToeicSync) return;
+    const st = window.ToeicSync.getStatus();
+    dot.className = 'sync-dot';
+    if (st.status === 'synced' && st.user) {
+      dot.classList.add('is-synced');
+      lbl.textContent = `Đã đồng bộ`;
+    } else if (st.status === 'syncing') {
+      dot.classList.add('is-syncing');
+      lbl.textContent = `Đang đồng bộ...`;
+    } else if (st.status === 'error') {
+      dot.classList.add('is-error');
+      lbl.textContent = `Lỗi đồng bộ`;
+    } else if (st.status === 'offline') {
+      lbl.textContent = `Lưu cục bộ`;
+    } else {
+      lbl.textContent = `Đăng nhập đồng bộ`;
+    }
+  }
+
+  function renderCloudSyncCard() {
+    const syncApi = window.ToeicSync;
+    const st = syncApi ? syncApi.getStatus() : { available: false, user: null, status: 'offline', lastSyncedAt: 0, lastError: '' };
+    const fmtTime = ts => ts ? new Date(ts).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : 'chưa đồng bộ';
+
+    if (st.user) {
+      return `
+        <section class="card sync-card" style="margin-bottom:var(--space-4);">
+          <div class="sync-card-head">
+            <div>
+              <h2 style="margin:0;">Đồng bộ đám mây (Supabase)</h2>
+              <p class="page-subtitle" style="margin:4px 0 0;">Đang đăng nhập: <strong>${esc(st.user.email)}</strong> • Dữ liệu được tách riêng tuyệt đối theo tài khoản của bạn.</p>
+            </div>
+            <span class="badge ${st.status === 'error' ? 'badge-danger' : st.status === 'syncing' ? 'badge-primary' : 'badge-success'}">
+              ${st.status === 'syncing' ? 'Đang đồng bộ...' : st.status === 'error' ? 'Lỗi đồng bộ' : `Đã đồng bộ (${fmtTime(st.lastSyncedAt)})`}
+            </span>
+          </div>
+          ${st.lastError ? `<div class="audio-status-banner is-warning" style="margin-top:var(--space-2);">${esc(st.lastError)}</div>` : ''}
+          <div class="toolbar" style="margin:var(--space-3) 0 0;">
+            <button class="btn btn-primary btn-sm" type="button" data-action="sync-now" ${st.status === 'syncing' ? 'disabled' : ''}>Đồng bộ ngay</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-action="sync-signout">Đăng xuất</button>
+          </div>
+          <p class="mini-label" style="margin-top:var(--space-2);">Tự động gộp tiến độ giữa laptop &amp; điện thoại khi học. <code>Gemini API Key</code> luôn chỉ giữ riêng trên thiết bị này.</p>
+        </section>
+      `;
+    }
+
+    return `
+      <section class="card sync-card" style="margin-bottom:var(--space-4);">
+        <div class="sync-card-head">
+          <div>
+            <h2 style="margin:0;">Đồng bộ đám mây (Laptop &amp; Điện thoại)</h2>
+            <p class="page-subtitle" style="margin:4px 0 0;">Không bắt buộc. Ai mở link chia sẻ mà không đăng nhập sẽ có bộ dữ liệu cục bộ riêng biệt — không ảnh hưởng tới bạn.</p>
+          </div>
+          <span class="badge badge-neutral">${st.status === 'offline' ? 'Đang ngoại tuyến' : 'Lưu cục bộ'}</span>
+        </div>
+        <div class="sync-auth-grid">
+          <input id="sync-email-input" class="input" type="email" autocomplete="email" placeholder="Email của bạn..." aria-label="Email đồng bộ" />
+          <input id="sync-password-input" class="input" type="password" autocomplete="current-password" placeholder="Mật khẩu (tối thiểu 6 ký tự)..." aria-label="Mật khẩu đồng bộ" />
+        </div>
+        ${st.lastError ? `<div class="audio-status-banner is-warning" style="margin-top:var(--space-2);">${esc(st.lastError)}</div>` : ''}
+        <div class="toolbar" style="margin:var(--space-3) 0 0;">
+          <button class="btn btn-primary btn-sm" type="button" data-action="sync-signin" ${!st.available ? 'disabled' : ''}>Đăng nhập &amp; Đồng bộ</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-action="sync-signup" ${!st.available ? 'disabled' : ''}>Tạo tài khoản mới</button>
+        </div>
+        <p class="mini-label" style="margin-top:var(--space-2);">Bảo vệ bằng Supabase Auth + Row Level Security (RLS). Có thể bật thêm đăng nhập Google sau trong Supabase Dashboard.</p>
+      </section>
+    `;
   }
 
   function shuffleArr(arr) {
@@ -3887,6 +3961,8 @@
         </div>
       </header>
 
+      ${renderCloudSyncCard()}
+
       <div class="grid-2">
         <section class="card">
           <h2>Giao diện &amp; Giọng đọc</h2>
@@ -5340,6 +5416,47 @@
       }
       return;
     }
+    if (act === 'sync-signin' || act === 'sync-signup') {
+      const email = (document.getElementById('sync-email-input')?.value || '').trim();
+      const password = document.getElementById('sync-password-input')?.value || '';
+      if (!email || password.length < 6) {
+        showToast('Nhập email hợp lệ và mật khẩu tối thiểu 6 ký tự.');
+        return;
+      }
+      if (!window.ToeicSync) {
+        showToast('Dịch vụ đồng bộ chưa sẵn sàng.');
+        return;
+      }
+      btn.disabled = true;
+      const res = act === 'sync-signin'
+        ? await window.ToeicSync.signIn(email, password)
+        : await window.ToeicSync.signUp(email, password);
+      if (res.ok) {
+        if (res.needsConfirm) {
+          showToast('Đã tạo tài khoản! Hãy mở email xác nhận rồi đăng nhập.');
+        } else {
+          showToast(act === 'sync-signin' ? 'Đã đăng nhập và đồng bộ dữ liệu!' : 'Đã tạo tài khoản và đồng bộ!');
+        }
+      } else {
+        showToast(res.error || 'Không thể xác thực tài khoản.');
+      }
+      render();
+      return;
+    }
+    if (act === 'sync-now') {
+      if (!window.ToeicSync) return;
+      const res = await window.ToeicSync.syncNow();
+      showToast(res.ok ? 'Đã đồng bộ dữ liệu với đám mây!' : (res.error || 'Lỗi đồng bộ.'));
+      render();
+      return;
+    }
+    if (act === 'sync-signout') {
+      if (!window.ToeicSync) return;
+      await window.ToeicSync.signOut();
+      showToast('Đã đăng xuất đồng bộ (dữ liệu cục bộ vẫn được giữ nguyên).');
+      render();
+      return;
+    }
     if (act === 'export-data') {
       const blob = new Blob([Store.exportJson()], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -5679,6 +5796,25 @@
       navigate(h);
     }
   });
+
+  if (window.ToeicSync) {
+    let prevSyncStatus = '';
+    window.ToeicSync.onChange(snap => {
+      updateSyncBadge();
+      const becameSynced = snap.status === 'synced' && prevSyncStatus !== 'synced';
+      prevSyncStatus = snap.status;
+      if (becameSynced && ['home', 'settings', 'mysets', 'srs'].includes(ui.view)) {
+        const ae = document.activeElement;
+        const typingSettings = ae && ['sync-email-input', 'sync-password-input', 'gemini-key-input', 'daily-goal-input'].includes(ae.id);
+        if (!typingSettings) render();
+      } else if (ui.view === 'settings') {
+        const ae = document.activeElement;
+        const typingSettings = ae && ['sync-email-input', 'sync-password-input', 'gemini-key-input', 'daily-goal-input'].includes(ae.id);
+        if (!typingSettings) render();
+      }
+    });
+    window.ToeicSync.init();
+  }
 
   // Initial route + automatic #share=<payload> custom set import
   const rawHash = window.location.hash.replace('#', '');
