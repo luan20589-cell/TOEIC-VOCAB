@@ -136,6 +136,10 @@
           </div>
           <span class="mini-sub" id="sidebar-goal-text">0 / 25 mục tiêu hôm nay</span>
         </div>
+        <button id="sidebar-sync-btn" class="btn btn-ghost btn-sm sync-sidebar-btn" type="button" data-view="settings" aria-label="Đồng bộ đám mây">
+          <span class="sync-dot" id="sidebar-sync-dot" aria-hidden="true"></span>
+          <span id="sidebar-sync-label">Chưa đồng bộ</span>
+        </button>
         <button id="theme-toggle-btn" class="btn btn-secondary btn-sm" type="button" style="width:100%; margin-top: var(--space-2);">
           Chuyển giao diện Sáng
         </button>
@@ -177,6 +181,8 @@
   <script defer src="js/data-vocab.js"></script>
   <script defer src="js/vocab-enrichment.js"></script>
   <script defer src="js/store.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.js"></script>
+  <script defer src="js/sync.js"></script>
   <script defer src="js/tts.js"></script>
   <script defer src="js/dictionary.js"></script>
   <script defer src="js/speech-ai.js"></script>
