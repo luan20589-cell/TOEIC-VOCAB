@@ -126,8 +126,13 @@
     setReading: null,
     setReadingAnswers: {},
 
-    // All-in-One infinite loop
+    // All-in-One infinite loop (independent random mastered word per step)
     aioWords: [],
+    aioDecks: [[], [], [], []],
+    aioCycleIds: [],
+    aioCurrentWord: null,
+    aioLastWordId: '',
+    aioRoundCount: 0,
     aioIndex: 0,
     aioStep: 0,
     aioFlipped: false,
@@ -138,6 +143,9 @@
     aioRecording: false,
     aioGrading: false,
     aioPronReport: null,
+
+    // Flashcard examples cache map (wordId -> { loading, items })
+    fcExamplesMap: {},
 
     // Quick Dictionary Drawer inline lookup
     dictDrawerOnlineQuery: '',
@@ -162,7 +170,7 @@
     // Word List & Pairs search / toggles
     listSearch: '',
     listFamilyPreview: null,
-    learnAutoPlay: false,
+    learnAutoPlay: true,
     pairsSearch: '',
 
     // Full English Dictionary View (#dictionary)
@@ -839,7 +847,7 @@
     if (streakEl) streakEl.textContent = `${stats.streak} ngày • ${stats.xp} XP`;
     const pct = Math.min(100, Math.round((stats.todayCount / Math.max(1, stats.dailyGoal)) * 100));
     if (goalBar) goalBar.style.width = `${pct}%`;
-    if (goalText) goalText.textContent = `${stats.todayCount} / ${stats.dailyGoal} mục tiêu hôm nay`;
+    if (goalText) goalText.textContent = `${stats.todayCount} / ${stats.dailyGoal} từ thuộc hôm nay`;
 
     if (mobileStreakPill) {
       mobileStreakPill.textContent = `${stats.streak}d • ${stats.todayCount}/${stats.dailyGoal}`;
@@ -990,7 +998,29 @@
     window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
+  function speakUS(word, opts = {}) {
+    if (!word) return;
+    return speakEntry(word, Object.assign({}, opts, { accent: 'en-US' }));
+  }
+
+  function getMasteredWordsForSet(setObj) {
+    const words = setObj && Array.isArray(setObj.words) ? setObj.words : [];
+    const vocabMap = Store.getState().vocab || {};
+    return words.filter(w => w && vocabMap[w.id]?.status === 'mastered');
+  }
+
+  function renderNeedMasteredEmpty() {
+    return `
+      <div class="empty-state">
+        <h2>Hãy đánh dấu đã thuộc ít nhất 1 từ</h2>
+        <p>Chế độ này chỉ ôn các từ bạn đã đánh dấu <strong>Đã thuộc</strong> trong chủ đề.</p>
+        <button class="btn btn-primary" type="button" data-action="set-mode" data-mode="overview">Về Flashcard &amp; Từ</button>
+      </div>
+    `;
+  }
+
   function initSetMode(setObj, mode) {
+    flushDashScoreIfActive();
     stopAllAudio();
     clearAudioStatus();
     stopAnyActiveMic();
@@ -999,35 +1029,69 @@
     clearDashTimer();
     ui.spkTipPhoneme = null;
     ui.spkTipCardId = '';
+    if (mode === 'reading') mode = 'overview';
     ui.setMode = mode;
-    const words = setObj.words || [];
-    if (!words.length) return;
+    const allTopicWords = setObj.words || [];
+    if (!allTopicWords.length) return;
+
+    if (mode === 'overview') {
+      ui.fcWords = [...allTopicWords];
+      ui.fcIndex = Math.min(ui.fcIndex, Math.max(0, ui.fcWords.length - 1));
+      ui.fcFlipped = false;
+      ui.fcMicResult = null;
+      ui.fcFamilyPreview = null;
+      return;
+    }
 
     if (mode === 'srs') {
       const st = Store.getState().vocab;
       const now = Date.now();
-      const due = words.filter(w => !st[w.id] || st[w.id].dueAt <= now);
-      ui.fcWords = due.length ? due : [...words];
+      const due = allTopicWords.filter(w => !st[w.id] || st[w.id].dueAt <= now);
+      ui.fcWords = due.length ? due : [...allTopicWords];
       ui.fcIndex = 0;
       ui.fcFlipped = false;
       ui.fcMicResult = null;
       ui.fcRecording = false;
       ui.fcGrading = false;
-    } else if (mode === 'context') {
-      initContextSession(words, ui.ctxTab);
+      ui.fcFamilyPreview = null;
+      return;
+    }
+
+    // Modes below apply ONLY to mastered words inside the topic
+    const masteredWords = getMasteredWordsForSet(setObj);
+    if (!masteredWords.length) {
+      ui.ctxItems = [];
+      ui.learnItems = [];
+      ui.matchEnTiles = [];
+      ui.matchViTiles = [];
+      ui.dictItems = [];
+      ui.spkItems = [];
+      ui.grmItems = [];
+      ui.aioWords = [];
+      ui.aioCurrentWord = null;
+      startDashGame([]);
+      return;
+    }
+
+    if (mode === 'context') {
+      initContextSession(masteredWords, ui.ctxTab, false, allTopicWords);
     } else if (mode === 'learn') {
-      startLearnSession(words);
+      startLearnSession(masteredWords, allTopicWords);
+      const firstLearn = ui.learnItems[0]?.target;
+      if (firstLearn && ui.learnAutoPlay) speakUS(firstLearn.word, { pos: firstLearn.pos || '', ipa: firstLearn.ipaUS || firstLearn.ipa || '' });
     } else if (mode === 'match') {
-      initMatchGame(words);
+      initMatchGame(masteredWords);
     } else if (mode === 'dictation') {
-      ui.dictItems = shuffleArr(words).slice(0, Math.min(12, words.length));
+      ui.dictItems = shuffleArr(masteredWords).slice(0, Math.min(12, masteredWords.length));
       ui.dictIndex = 0;
       ui.dictInput = '';
       ui.dictResult = null;
       ui.dictScore = 0;
       ui.dictHintCount = 0;
+      const firstDict = ui.dictItems[0];
+      if (firstDict) speakUS(firstDict.word, { pos: firstDict.pos || '', ipa: firstDict.ipaUS || firstDict.ipa || '' });
     } else if (mode === 'speaking') {
-      ui.spkItems = shuffleArr(words).slice(0, Math.min(10, words.length));
+      ui.spkItems = shuffleArr(masteredWords).slice(0, Math.min(10, masteredWords.length));
       ui.spkIndex = 0;
       ui.spkStage = 'word';
       ui.spkResult = null;
@@ -1042,7 +1106,7 @@
         });
       }
     } else if (mode === 'grammar') {
-      ui.grmItems = shuffleArr(words).slice(0, Math.min(8, words.length));
+      ui.grmItems = shuffleArr(masteredWords).slice(0, Math.min(8, masteredWords.length));
       ui.grmIndex = 0;
       ui.grmInput = '';
       ui.grmResult = null;
@@ -1054,16 +1118,10 @@
       ui.grmCorrectedRecording = false;
       ui.grmCorrectedGrading = false;
       ui.grmCorrectedPronResult = null;
-    } else if (mode === 'reading') {
-      const picked = shuffleArr(words).slice(0, Math.min(5, words.length));
-      ui.setReading = AI.buildSetReadingLocally(setObj, picked);
-      ui.setReadingAnswers = {};
     } else if (mode === 'all-in-one') {
-      ui.aioWords = shuffleArr(words);
-      ui.aioIndex = 0;
-      setupAioStep(0);
+      initAllInOne(masteredWords);
     } else if (mode === 'dash') {
-      startDashGame(words);
+      startDashGame(masteredWords);
     }
   }
 
@@ -1242,23 +1300,27 @@
 
     const coreModes = [
       { id: 'overview', label: 'Flashcard & Từ' },
+      { id: 'learn', label: 'Learn' },
       { id: 'srs', label: 'SRS (4 mức)' },
       { id: 'context', label: 'Ngữ cảnh & Cụm từ' },
-      { id: 'learn', label: 'Learn' },
       { id: 'match', label: 'Match' }
     ];
     const skillModes = [
       { id: 'dictation', label: 'Dictation' },
       { id: 'speaking', label: 'Speaking IPA' },
       { id: 'grammar', label: 'Grammar' },
-      { id: 'reading', label: 'Reading' },
       { id: 'dash', label: 'Word Dash' },
       { id: 'all-in-one', label: 'All-in-One', badge: '∞' }
     ];
 
+    const needsMastered = ui.setMode !== 'overview' && ui.setMode !== 'srs';
+    const masteredCount = getMasteredWordsForSet(setObj).length;
+
     let stageHtml = '';
     if (!setObj.words.length) {
       stageHtml = `<div class="empty-state"><h2>Chưa có từ nào trong bộ này</h2><p>Hãy gắn sao, lưu từ trong Từ điển hoặc luyện tập các chủ đề để thêm từ vào đây.</p></div>`;
+    } else if (needsMastered && masteredCount === 0) {
+      stageHtml = renderNeedMasteredEmpty();
     } else if (ui.setMode === 'overview') {
       stageHtml = renderInlineFlashcard(setObj, false) + renderSetWordList(setObj);
     } else if (ui.setMode === 'srs') {
@@ -1275,8 +1337,6 @@
       stageHtml = renderSpeakingStage();
     } else if (ui.setMode === 'grammar') {
       stageHtml = renderGrammarStage();
-    } else if (ui.setMode === 'reading') {
-      stageHtml = renderSetReadingStage();
     } else if (ui.setMode === 'all-in-one') {
       stageHtml = renderAllInOneStage();
     } else if (ui.setMode === 'dash') {
@@ -1284,25 +1344,22 @@
     }
 
     viewRoot.innerHTML = `
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:var(--space-2); margin-bottom:var(--space-4); flex-wrap:wrap;">
+      <div class="set-topbar">
         <button class="btn btn-secondary btn-sm" type="button" data-action="${ui.setMode === 'overview' ? 'go-view' : 'set-mode'}" data-target="${backTarget}" data-mode="overview">
-          ${SVG.back} ${ui.setMode === 'overview' ? backLabel : 'Về Flashcard & Danh sách từ'}
+          ${SVG.back} ${ui.setMode === 'overview' ? backLabel : 'Về Flashcard'}
         </button>
+        <div class="set-topbar-title">
+          <strong>${esc(setObj.title)}</strong>
+          <span>• ${esc(setObj.titleEn)}</span>
+        </div>
         <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
           <span class="badge badge-primary">${prog.mastered}/${prog.total} đã thuộc (${prog.pct}%)</span>
-          ${setObj.isCustom && !setObj.isSavedDict ? `<button class="btn btn-secondary btn-sm" type="button" data-action="share-custom-set" data-id="${setObj.id}">Chia sẻ link bộ từ</button>` : ''}
-          ${setObj.isCustom && !setObj.isSavedDict ? `<button class="btn btn-danger btn-sm" type="button" data-action="delete-custom-set" data-id="${setObj.id}">Xóa bộ từ</button>` : ''}
+          ${setObj.isCustom && !setObj.isSavedDict ? `<button class="btn btn-secondary btn-sm" type="button" data-action="share-custom-set" data-id="${setObj.id}">Chia sẻ</button>` : ''}
+          ${setObj.isCustom && !setObj.isSavedDict ? `<button class="btn btn-danger btn-sm" type="button" data-action="delete-custom-set" data-id="${setObj.id}">Xóa</button>` : ''}
         </div>
       </div>
 
-      <header class="page-header" style="margin-bottom: var(--space-3);">
-        <div>
-          <h1>${esc(setObj.title)} <span style="color:var(--text-muted); font-weight:500;">• ${esc(setObj.titleEn)}</span></h1>
-          <p class="page-subtitle">${esc(setObj.category)} • ${setObj.count} mục từ</p>
-        </div>
-      </header>
-
-      <div class="progress-track" style="margin-bottom: var(--space-4);">
+      <div class="progress-track" style="margin-bottom: var(--space-3);">
         <div class="progress-fill ${prog.pct >= 80 ? 'success' : ''}" style="width:${prog.pct}%"></div>
       </div>
 
@@ -1343,13 +1400,79 @@
     }
   }
 
-  // Mic-First Flashcard Carousel
+  function renderBackExamplesInner(card) {
+    const entry = ui.fcExamplesMap[card.id];
+    const cached = (!entry && Dictionary?.getCachedWordExamples) ? Dictionary.getCachedWordExamples(card.word) : null;
+    const items = entry?.items || cached || (card.example ? [{ en: card.example, vi: '', source: 'toeic' }] : []);
+    const isLoading = Boolean(entry?.loading);
+    if (!items.length && !isLoading) return '';
+    return `
+      <div class="fc-examples-list">
+        ${items.map((ex, idx) => `
+          <div class="fc-example-item">
+            <div class="fc-example-en">
+              <span>${idx + 1}. “${esc(ex.en)}”</span>
+              <button class="btn btn-ghost btn-sm btn-compact" type="button" data-action="speak-accent" data-accent="en-US" data-text="${esc(ex.en)}" aria-label="Nghe ví dụ ${idx + 1}">${SVG.speaker}</button>
+            </div>
+            ${ex.vi
+              ? `<div class="fc-example-vi">${esc(ex.vi)}</div>`
+              : (isLoading ? `<div class="fc-example-vi is-loading">Đang dịch ví dụ...</div>` : '')}
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function ensureCardExamples(card) {
+    if (!card || !card.id || !Dictionary || typeof Dictionary.getWordExamplesWithVi !== 'function') return;
+    const existing = ui.fcExamplesMap[card.id];
+    if (existing && (existing.loading || (existing.items && existing.items.some(it => it.vi)))) return;
+    const cached = Dictionary.getCachedWordExamples ? Dictionary.getCachedWordExamples(card.word) : null;
+    if (cached && cached.some(it => it.vi)) {
+      ui.fcExamplesMap[card.id] = { loading: false, items: cached };
+      const slot = document.getElementById('fc-back-examples');
+      if (slot && slot.dataset.wordId === card.id) slot.innerHTML = renderBackExamplesInner(card);
+      return;
+    }
+    ui.fcExamplesMap[card.id] = {
+      loading: true,
+      items: card.example ? [{ en: card.example, vi: '', source: 'toeic' }] : []
+    };
+    const slotNow = document.getElementById('fc-back-examples');
+    if (slotNow && slotNow.dataset.wordId === card.id) slotNow.innerHTML = renderBackExamplesInner(card);
+
+    Dictionary.getWordExamplesWithVi(card.word, card.example).then(items => {
+      ui.fcExamplesMap[card.id] = { loading: false, items };
+      const slot = document.getElementById('fc-back-examples');
+      if (slot && slot.dataset.wordId === card.id) {
+        slot.innerHTML = renderBackExamplesInner(card);
+      }
+    }).catch(() => {
+      if (ui.fcExamplesMap[card.id]) ui.fcExamplesMap[card.id].loading = false;
+    });
+  }
+
+  function flipActiveFlashcard(nextState) {
+    ui.fcFlipped = typeof nextState === 'boolean' ? nextState : !ui.fcFlipped;
+    ui.fcFamilyPreview = null;
+    const flipEl = document.getElementById('fc-flip-card');
+    if (flipEl) {
+      flipEl.classList.toggle('is-flipped', ui.fcFlipped);
+      flipEl.setAttribute('aria-pressed', String(ui.fcFlipped));
+      const card = ui.fcWords[ui.fcIndex];
+      if (ui.fcFlipped && card) ensureCardExamples(card);
+    } else {
+      render();
+    }
+  }
+
+  // Mic-First 3D Flip Flashcard Carousel
   function renderInlineFlashcard(setObj, isSrsMode) {
     if (!ui.fcWords.length || ui.fcIndex >= ui.fcWords.length) {
       return `
-        <div class="empty-state" style="margin-bottom: var(--space-6);">
+        <div class="empty-state" style="margin-bottom: var(--space-5);">
           <h2>Hoàn thành phiên ôn Flashcard!</h2>
-          <p>Bạn đã đi qua toàn bộ thẻ trong hàng đợi. Hệ thống SRS đã lưu lịch ôn tối ưu.</p>
+          <p>Bạn đã đi qua toàn bộ thẻ trong hàng đợi.</p>
           <button class="btn btn-primary" type="button" data-action="fc-restart">Học lại từ đầu</button>
         </div>
       `;
@@ -1368,9 +1491,12 @@
     const activePreview = ui.fcFamilyPreview && familyPeers.some(p => p.id === ui.fcFamilyPreview.id) ? ui.fcFamilyPreview : null;
     const previewInSet = activePreview ? ui.fcWords.some(w => w.id === activePreview.id) : false;
     const micSupported = isMicAvailable();
+    if (ui.fcFlipped) {
+      setTimeout(() => ensureCardExamples(card), 0);
+    }
 
     const micHtml = ui.fcRecording
-      ? renderLiveMicMeter(`Đang nghe từ “${card.word}”... bấm "Dừng & Chấm ngay" khi đọc xong`)
+      ? renderLiveMicMeter(`Đang nghe “${card.word}”... bấm "Dừng & Chấm"`)
       : ui.fcGrading
       ? renderLiveGradingBox()
       : ui.fcMicResult
@@ -1382,54 +1508,48 @@
         })
       : '';
 
+    const cardActionsHtml = `
+      <div style="display:flex; gap:var(--space-1); align-items:center;">
+        <button class="btn ${isMastered ? 'btn-accent' : 'btn-secondary'} btn-sm btn-compact" type="button" data-action="toggle-mastered" data-id="${card.id}" aria-pressed="${isMastered}" title="${isMastered ? 'Bỏ đánh dấu đã thuộc' : 'Đánh dấu đã thuộc từ này'}">
+          ${isMastered ? '✓ Đã thuộc' : '<span class="lbl-long">Đánh dấu đã thuộc</span><span class="lbl-short">Đã thuộc?</span>'}
+        </button>
+        <button class="btn btn-ghost btn-icon" type="button" data-action="toggle-fav" data-id="${card.id}" aria-pressed="${isFav}" aria-label="${isFav ? 'Bỏ sao' : 'Gắn sao'}" style="color:${isFav ? 'var(--accent-warm)' : 'var(--text-muted)'};">${SVG.star(isFav)}</button>
+      </div>
+    `;
+
     return `
       <section class="flashcard-stage" aria-label="Thẻ ghi nhớ Flashcard">
-        ${renderAiEngineSlot()}
-        ${isSrsMode ? `
-          <div class="srs-mode-banner" role="note">
-            <span class="badge badge-primary">SRS · ${ui.fcIndex + 1}/${ui.fcWords.length}</span>
-            <span>Space lật · Phím 1–4 tự chấm</span>
-          </div>
-        ` : ''}
-        <div class="flashcard" data-action="fc-flip" tabindex="0" role="button" aria-label="Nhấp hoặc nhấn Space để lật thẻ">
-          <div class="fc-top">
-            <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
-              <span class="badge badge-primary">${esc(card.topicVi || setObj?.title || '')}</span>
-              ${statusBadge}
-            </div>
-            <div style="display:flex; gap:var(--space-1); align-items:center;">
-              <button class="btn ${isMastered ? 'btn-accent' : 'btn-secondary'} btn-sm btn-compact" type="button" data-action="toggle-mastered" data-id="${card.id}" aria-pressed="${isMastered}" title="${isMastered ? 'Bỏ đánh dấu đã thuộc' : 'Đánh dấu đã thuộc từ này'}">
-                ${isMastered ? '✓ Đã thuộc' : '<span class="lbl-long">Đánh dấu đã thuộc</span><span class="lbl-short">Đã thuộc?</span>'}
-              </button>
-              <button class="btn btn-ghost btn-icon" type="button" data-action="toggle-fav" data-id="${card.id}" aria-pressed="${isFav}" aria-label="${isFav ? 'Bỏ sao' : 'Gắn sao'}" style="color:${isFav ? 'var(--accent-warm)' : 'var(--text-muted)'};">${SVG.star(isFav)}</button>
-            </div>
-          </div>
+        ${(ui.fcRecording || ui.fcGrading || ui.phonemeModelStatus?.state === 'loading' || ui.phonemeModelStatus?.state === 'error') ? renderAiEngineSlot() : ''}
+        <div class="fc-flip-scene">
+          <div id="fc-flip-card" class="flashcard fc-flip-card ${ui.fcFlipped ? 'is-flipped' : ''}" data-action="fc-flip" tabindex="0" role="button" aria-pressed="${ui.fcFlipped}" aria-label="Nhấp hoặc nhấn Space để lật thẻ">
+            <!-- FRONT FACE: Word, IPA, Mic, Collocation/Paraphrase, Word Family -->
+            <div class="fc-face fc-face-front">
+              <div class="fc-top">
+                <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
+                  ${isSrsMode ? `<span class="badge badge-primary">SRS · ${ui.fcIndex + 1}/${ui.fcWords.length}</span>` : `<span class="badge badge-primary">${esc(card.topicVi || setObj?.title || '')}</span>`}
+                  ${statusBadge}
+                </div>
+                ${cardActionsHtml}
+              </div>
 
-          <div class="fc-word-wrap">
-            <h2 class="fc-word">${esc(card.word)} <span style="font-size:1rem; font-weight:500; color:var(--text-muted);">(${esc(card.pos)})</span></h2>
-            ${renderDualIpaRows(card, { centered: true })}
+              <div class="fc-word-wrap">
+                <h2 class="fc-word">${esc(card.word)} <span class="fc-pos">(${esc(card.pos)})</span></h2>
+                ${renderDualIpaRows(card, { centered: true, inline: true })}
 
-            <div class="fc-mic-row">
-              ${ui.fcRecording ? `
-                <button class="mic-btn recording" type="button" data-action="stop-mic-now">
-                  ${SVG.stop} Dừng &amp; Chấm ngay
-                </button>
-              ` : `
-                <button class="mic-btn" type="button" data-action="fc-mic" data-word="${esc(card.word)}" data-id="${esc(card.id)}" ${!micSupported || ui.fcGrading ? 'disabled' : ''}>
-                  ${SVG.mic} ${ui.fcGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Đọc & chấm'}
-                </button>
-              `}
-            </div>
-            ${micHtml}
-          </div>
+                <div class="fc-mic-row">
+                  ${ui.fcRecording ? `
+                    <button class="mic-btn recording" type="button" data-action="stop-mic-now">
+                      ${SVG.stop} Dừng &amp; Chấm
+                    </button>
+                  ` : `
+                    <button class="mic-btn" type="button" data-action="fc-mic" data-word="${esc(card.word)}" data-id="${esc(card.id)}" ${!micSupported || ui.fcGrading ? 'disabled' : ''}>
+                      ${SVG.mic} ${ui.fcGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Đọc & chấm'}
+                    </button>
+                  `}
+                </div>
+                ${micHtml}
+              </div>
 
-          ${ui.fcFlipped ? `
-            <div class="fc-back">
-              <p class="fc-meaning">${esc(card.meaning)}</p>
-              <p class="fc-example">
-                “${esc(card.example)}”
-                <button class="btn btn-ghost btn-sm btn-compact" type="button" data-action="speak-word" data-text="${esc(card.example)}" aria-label="Nghe ví dụ">${SVG.speaker}</button>
-              </p>
               ${(collocs.length || familyPeers.length) ? `
                 <div class="fc-enrichment">
                   ${collocs.length ? `
@@ -1452,7 +1572,7 @@
                     <div class="fc-family-preview">
                       <div style="min-width:0; flex:1 1 200px;">
                         <strong>${esc(activePreview.word)}</strong> <span class="badge badge-neutral">(${esc(activePreview.pos)})</span>
-                        ${renderDualIpaRows(activePreview, { compact: true })}
+                        ${renderDualIpaRows(activePreview, { compact: true, inline: true })}
                         <div style="color:var(--text-secondary); margin-top:4px;">${esc(activePreview.meaning)}</div>
                       </div>
                       <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
@@ -1463,23 +1583,45 @@
                   ` : ''}
                 </div>
               ` : ''}
+
+              <p class="fc-hint">${isSrsMode ? 'Nhấp / Space để lật • Phím 1–4 chấm' : 'Nhấp / Space để lật • ← / → chuyển thẻ'}</p>
             </div>
-          ` : `<p class="fc-hint">${isSrsMode ? 'Space để lật • 1–4 chấm' : 'Space để lật • ← / → chuyển thẻ'}</p>`}
+
+            <!-- BACK FACE: Meanings + 1-2 English Examples & Vietnamese Translations -->
+            <div class="fc-face fc-face-back">
+              <div class="fc-top">
+                <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
+                  <strong>${esc(card.word)}</strong>
+                  <span class="badge badge-neutral">(${esc(card.pos)})</span>
+                </div>
+                ${cardActionsHtml}
+              </div>
+
+              <div class="fc-back-body">
+                <p class="fc-meaning">${esc(card.meaning)}</p>
+                <div id="fc-back-examples" data-word-id="${esc(card.id)}">
+                  ${renderBackExamplesInner(card)}
+                </div>
+              </div>
+
+              <p class="fc-hint">Nhấp / Space để quay lại mặt trước</p>
+            </div>
+          </div>
         </div>
 
         ${renderAudioStatusSlot()}
 
-        ${isSrsMode ? (ui.fcFlipped ? `
+        ${isSrsMode ? `
           <div class="srs-grid-4">
             <button class="srs-btn again" type="button" data-action="fc-rate" data-quality="again"><strong>1. Again</strong><span>5 phút</span></button>
             <button class="srs-btn hard" type="button" data-action="fc-rate" data-quality="hard"><strong>2. Hard</strong><span>12 giờ</span></button>
             <button class="srs-btn good" type="button" data-action="fc-rate" data-quality="good"><strong>3. Good</strong><span>1–4 ngày</span></button>
             <button class="srs-btn easy" type="button" data-action="fc-rate" data-quality="easy"><strong>4. Easy</strong><span>4+ ngày</span></button>
           </div>
-        ` : '') : `
+        ` : `
           <div class="fc-pager">
             <button class="btn btn-secondary btn-sm" type="button" data-action="fc-autoplay">
-              ${ui.fcAutoPlay ? SVG.stop + ' Dừng tự phát' : SVG.play + ' Tự phát'}
+              ${ui.fcAutoPlay ? SVG.stop + ' Dừng' : SVG.play + ' Tự phát'}
             </button>
             <div class="fc-pager-center">
               <button class="btn btn-secondary btn-icon" type="button" data-action="fc-prev" aria-label="Thẻ trước">←</button>
@@ -1646,7 +1788,7 @@
     return best;
   }
 
-  function initContextSession(words, tab = 'cloze', useGlobalFallback = false) {
+  function initContextSession(words, tab = 'cloze', useGlobalFallback = false, distractorPool = null) {
     ui.ctxTab = tab;
     ui.ctxGlobalFallback = Boolean(useGlobalFallback);
     ui.ctxIndex = 0;
@@ -1655,6 +1797,7 @@
     ui.ctxTypedDone = false;
     ui.ctxScore = 0;
     const allWords = Store.getAllWords();
+    const dPool = Array.isArray(distractorPool) && distractorPool.length ? distractorPool : allWords;
     const sourceWords = useGlobalFallback ? shuffleArr(allWords).slice(0, 60) : shuffleArr(words);
     const items = [];
 
@@ -1663,7 +1806,7 @@
         const w = sourceWords[i];
         let q = null;
         if (tab === 'cloze') {
-          q = Enrichment.buildClozeQuestion(w, words);
+          q = Enrichment.buildClozeQuestion(w, dPool);
         } else if (tab === 'collocation') {
           q = Enrichment.buildCollocationQuestion(w, allWords);
         } else if (tab === 'family') {
@@ -1743,8 +1886,7 @@
           <span class="badge badge-neutral">Đúng: ${ui.ctxScore}</span>
         </div>
 
-        <div class="question-stem" style="margin-bottom:var(--space-2);">${esc(q.stem)}</div>
-        ${(ui.ctxTab === 'cloze' && q.pos) ? `<p class="page-subtitle" style="margin-bottom:var(--space-3);">Từ loại: <strong>(${esc(q.pos)})</strong></p>` : ((ui.ctxTab !== 'cloze' && (q.meaningVi || q.meaning)) ? `<p class="page-subtitle" style="margin-bottom:var(--space-3);">Gợi ý: <strong>${esc(q.meaningVi || q.meaning)}</strong>${q.pos ? ` (${esc(q.pos)})` : ''}</p>` : '')}
+        <div class="question-stem" style="margin-bottom:var(--space-3);">${esc(q.stem)}</div>
 
         ${isClozeTyping ? `
           <form id="ctx-typing-form" class="toolbar" style="margin-bottom:0;">
@@ -1754,22 +1896,16 @@
         ` : `
           <div class="option-list">
             ${q.options.map((opt, idx) => {
-              let cls = 'option-card';
+              let cls = 'option-btn';
               if (answered) {
                 if (opt === q.answer) cls += ' correct';
                 else if (idx === ui.ctxSelected) cls += ' wrong';
               }
-              const optWord = findWordByText(opt) || { word: opt, pos: q.pos || '' };
               return `
-                <div class="${cls}">
-                  <button class="option-card-main" type="button" data-action="ctx-pick" data-idx="${idx}" ${answered ? 'disabled' : ''}>
-                    <span class="option-key">${String.fromCharCode(65 + idx)}</span>
-                    <span class="option-label">${esc(opt)}</span>
-                  </button>
-                  <div class="option-card-ipa">
-                    ${renderDualIpaRows(optWord, { compact: true, inline: true })}
-                  </div>
-                </div>
+                <button class="${cls}" type="button" data-action="ctx-pick" data-idx="${idx}" ${answered ? 'disabled' : ''}>
+                  <span class="option-key">${String.fromCharCode(65 + idx)}</span>
+                  <span>${esc(opt)}</span>
+                </button>
               `;
             }).join('')}
           </div>
@@ -1779,15 +1915,11 @@
 
         ${answered ? `
           <div class="explanation-box ${isCorrect ? 'is-correct' : 'is-wrong'}">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:var(--space-2); flex-wrap:wrap; margin-bottom:6px;">
-              <strong>${isCorrect ? '✓ Chính xác! +12 XP' : `✗ Chưa đúng — Đáp án: ${esc(q.answer)}`}</strong>
-              <button class="btn btn-secondary btn-sm" type="button" data-action="speak-word" data-text="${esc(completedSentence)}">${SVG.speaker} Nghe cả câu</button>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:var(--space-2); flex-wrap:wrap;">
+              <strong>${isCorrect ? '✓ Chính xác! +12 XP' : `✗ Đáp án: ${esc(q.answer)}`}</strong>
+              <button class="btn btn-primary btn-sm" type="button" data-action="ctx-next">Câu tiếp theo →</button>
             </div>
-            ${renderDualIpaRows(getWordById(q.wordId) || findWordByText(q.answer) || { word: q.answer, pos: q.pos || '' }, { compact: true })}
-            <div style="margin-top:6px;">${esc(q.explain || completedSentence)}</div>
-          </div>
-          <div style="margin-top:var(--space-4); text-align:right;">
-            <button class="btn btn-primary" type="button" data-action="ctx-next">Câu tiếp theo →</button>
+            <div style="margin-top:4px;">${esc(q.explain || completedSentence)}</div>
           </div>
         ` : ''}
       </div>
@@ -1799,7 +1931,7 @@
      ======================================================================== */
   function initMatchGame(words) {
     clearMatchTimer();
-    if (!words || words.length < 2) {
+    if (!words || words.length < 1) {
       ui.matchEnTiles = [];
       ui.matchViTiles = [];
       ui.matchSelectedEn = null;
@@ -1873,6 +2005,7 @@
         if (enTile.wordId === viTile.wordId) {
           ui.matchMatchedIds.push(enTile.wordId);
           Store.recordQuizVocab(enTile.wordId, true, 'match');
+          speakUS(enTile.word, { pos: enTile.pos || '', ipa: enTile.ipaUS || enTile.ipa || '' });
           if (ui.matchMatchedIds.length >= ui.matchEnTiles.length) {
             ui.matchComplete = true;
             clearMatchTimer();
@@ -1890,23 +2023,15 @@
   }
 
   function renderMatchStage() {
-    if (ui.matchEnTiles.length < 2) {
-      const activeSet = Store.getSetById(ui.activeSetId);
-      const actualCount = activeSet && Array.isArray(activeSet.words) ? activeSet.words.length : ui.matchEnTiles.length;
-      return `
-        <div class="empty-state">
-          <h2>Cần ít nhất 2 từ để chơi Match</h2>
-          <p>Bộ từ hiện tại chỉ có ${actualCount} từ. Hãy thêm từ mới hoặc học qua Flashcard nhé.</p>
-          <button class="btn btn-primary" type="button" data-action="set-mode" data-mode="overview">Về Flashcard</button>
-        </div>
-      `;
+    if (ui.matchEnTiles.length < 1) {
+      return renderNeedMasteredEmpty();
     }
 
     if (ui.matchComplete) {
       return `
         <div class="empty-state">
-          <h2>Hoàn thành Ghép thẻ Match!</h2>
-          <p>Bạn đã ghép đúng ${ui.matchEnTiles.length} cặp trong <strong>${ui.matchSec} giây</strong> (${ui.matchMistakes} lần ghép nhầm).</p>
+          <h2>Hoàn thành Match!</h2>
+          <p>Ghép đúng ${ui.matchEnTiles.length} cặp trong <strong>${ui.matchSec}s</strong> (${ui.matchMistakes} nhầm).</p>
           <button class="btn btn-primary" type="button" data-action="match-restart">Chơi vòng mới</button>
         </div>
       `;
@@ -1920,10 +2045,8 @@
             <span class="badge badge-neutral" style="font-family:var(--font-mono);">${SVG.clock} <span id="match-timer-text">${ui.matchSec}s</span></span>
             ${ui.matchMistakes ? `<span class="badge badge-danger">Nhầm: ${ui.matchMistakes}</span>` : ''}
           </div>
-          <button class="btn btn-secondary btn-sm" type="button" data-action="match-restart">${SVG.shuffle} Đổi bảng mới</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-action="match-restart">${SVG.shuffle} Đổi bảng</button>
         </div>
-
-        <p class="mini-label" style="margin-bottom:var(--space-3);">Chọn 1 thẻ tiếng Anh bên trái và 1 nghĩa tiếng Việt tương ứng bên phải:</p>
         ${renderAudioStatusSlot()}
 
         <div class="match-board" style="margin-top: var(--space-3);">
@@ -1933,22 +2056,17 @@
               const selected = ui.matchSelectedEn === tile.key;
               const wrong = ui.matchWrongKeys.includes(tile.key);
               return `
-                <div class="match-tile-card ${matched ? 'is-matched' : ''} ${selected ? 'is-selected' : ''} ${wrong ? 'is-wrong' : ''}">
-                  <button
-                    type="button"
-                    class="match-tile-pick"
-                    data-action="match-pick"
-                    data-side="en"
-                    data-key="${esc(tile.key)}"
-                    aria-pressed="${selected}"
-                    ${matched ? 'disabled' : ''}>
-                    <strong>${esc(tile.text)}</strong>
-                    ${matched ? '<span class="badge badge-success">✓</span>' : selected ? '<span class="badge badge-primary">Đang chọn</span>' : ''}
-                  </button>
-                  <div class="match-tile-ipa">
-                    ${renderDualIpaRows(tile, { compact: true, inline: true })}
-                  </div>
-                </div>
+                <button
+                  type="button"
+                  class="match-tile ${matched ? 'is-matched' : ''} ${selected ? 'is-selected' : ''} ${wrong ? 'is-wrong' : ''}"
+                  data-action="match-pick"
+                  data-side="en"
+                  data-key="${esc(tile.key)}"
+                  aria-pressed="${selected}"
+                  ${matched ? 'disabled' : ''}>
+                  <strong>${esc(tile.text)}</strong>
+                  ${matched ? '<span class="badge badge-success">✓</span>' : selected ? '<span class="badge badge-primary">Chọn</span>' : ''}
+                </button>
               `;
             }).join('')}
           </div>
@@ -1968,7 +2086,7 @@
                   aria-pressed="${selected}"
                   ${matched ? 'disabled' : ''}>
                   <span>${esc(tile.text)}</span>
-                  ${matched ? '<span class="badge badge-success">✓</span>' : selected ? '<span class="badge badge-primary">Đang chọn</span>' : ''}
+                  ${matched ? '<span class="badge badge-success">✓</span>' : selected ? '<span class="badge badge-primary">Chọn</span>' : ''}
                 </button>
               `;
             }).join('')}
@@ -2003,10 +2121,11 @@
     return picked;
   }
 
-  function startLearnSession(words) {
+  function startLearnSession(words, distractorPool = null) {
+    const dPool = Array.isArray(distractorPool) && distractorPool.length ? distractorPool : words;
     const chosen = shuffleArr(words).slice(0, Math.min(10, words.length));
     ui.learnItems = chosen.map(target => {
-      const distractors = pickDistinctDistractors(target, words, 3);
+      const distractors = pickDistinctDistractors(target, dPool, 3);
       return { target, options: shuffleArr([target, ...distractors]) };
     });
     ui.learnIndex = 0;
@@ -2096,12 +2215,10 @@
 
         ${answered ? `
           <div class="explanation-box ${isCorrect ? 'is-correct' : 'is-wrong'}">
-            <strong>${isCorrect ? '✓ Chính xác! +12 XP' : '✗ Chưa đúng.'}</strong>
-            <div style="margin-top:4px;"><strong>${esc(t.word)}</strong> — ${esc(t.meaning)}</div>
-            ${renderDualIpaRows(t, { compact: true })}
-          </div>
-          <div style="margin-top:var(--space-4); text-align:right;">
-            <button class="btn btn-primary" type="button" data-action="learn-next">Tiếp theo →</button>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:var(--space-2); flex-wrap:wrap;">
+              <div><strong>${isCorrect ? '✓ Chính xác! +12 XP' : '✗ Chưa đúng.'}</strong> — <strong>${esc(t.word)}</strong> (${esc(t.meaning)})</div>
+              <button class="btn btn-primary btn-sm" type="button" data-action="learn-next">Tiếp theo →</button>
+            </div>
           </div>
         ` : ''}
       </div>
@@ -2133,9 +2250,8 @@
           <button class="btn btn-primary btn-sm" type="button" data-action="speak-accent" data-accent="en-US" data-text="${esc(t.word)}" data-pos="${esc(t.pos)}" data-ipa="${esc(t.ipaUS || t.ipa)}">${SVG.speaker} Nghe US</button>
           <button class="btn btn-secondary btn-sm" type="button" data-action="speak-accent" data-accent="en-GB" data-text="${esc(t.word)}" data-pos="${esc(t.pos)}" data-ipa="${esc(t.ipaUK || t.ipa)}">${SVG.speaker} Nghe UK</button>
           <button class="btn btn-secondary btn-sm" type="button" data-action="speak-slow" data-text="${esc(t.word)}" data-pos="${esc(t.pos)}" data-ipa="${esc(t.ipa)}">Chậm (0.75x)</button>
-          <span class="audio-status">Gợi ý nghĩa: <strong>${esc(t.meaning)}</strong> (${esc(t.pos)})</span>
         </div>
-        ${renderAudioStatusSlot()}
+        ${r ? renderAudioStatusSlot() : ''}
 
         <form id="dictation-form" class="toolbar" style="margin-bottom:0;">
           <input id="dictation-input" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="Gõ chính xác từ tiếng Anh bạn nghe được..." value="${esc(ui.dictInput)}" ${r ? 'disabled' : ''} />
@@ -2597,10 +2713,10 @@
       <div class="question-card" style="max-width:740px; margin:0 auto;">
         <div class="question-meta">
           <span class="badge badge-primary">Grammar • Câu ${ui.grmIndex + 1}/${ui.grmItems.length}</span>
-          <span class="badge ${hasKey ? 'badge-success' : 'badge-neutral'}">${hasKey ? 'Gemini AI Tutor đang bật' : 'Chế độ chấm cục bộ (Offline)'}</span>
+          <span class="badge ${hasKey ? 'badge-success' : 'badge-primary'}">${hasKey ? 'Gemini AI' : 'LanguageTool'}</span>
         </div>
 
-        ${renderAiEngineSlot()}
+        ${(ui.grmMicRecording || ui.grmMicGrading || ui.grmCorrectedRecording || ui.grmCorrectedGrading) ? renderAiEngineSlot() : ''}
 
         <p class="question-stem">Hãy viết (hoặc đọc qua mic) 1 câu tiếng Anh có dùng từ <strong style="color:var(--accent-primary);">${esc(t.word)}</strong> (${esc(t.pos)}):</p>
         <p class="page-subtitle" style="margin-bottom:var(--space-2);">Nghĩa: <strong>${esc(t.meaning)}</strong></p>
@@ -2633,28 +2749,46 @@
 
         ${res ? `
           <div class="diff-box">
-            <div style="display:flex; flex-wrap:wrap; gap:var(--space-2); align-items:center; margin-bottom:var(--space-3);">
-              <span class="badge ${res.score >= 80 ? 'badge-success' : 'badge-warm'}">Điểm: ${res.score}%</span>
-              <span class="badge ${res.termUsed ? 'badge-success' : 'badge-danger'}">${res.termUsed ? '✓ Đã dùng từ mục tiêu' : '✗ Chưa dùng từ mục tiêu'}</span>
+            <div style="display:flex; flex-wrap:wrap; gap:var(--space-2); align-items:center; margin-bottom:var(--space-2);">
+              <span class="badge ${res.isCorrect ? 'badge-success' : 'badge-danger'}">${res.isCorrect ? '✓ Đúng ngữ pháp' : `✗ ${res.errors?.length ? `${res.errors.length} lỗi ngữ pháp` : 'Chưa đạt'}`}</span>
+              <span class="badge ${res.score >= 80 && res.isCorrect ? 'badge-success' : 'badge-warm'}">Điểm: ${res.score}%</span>
+              <span class="badge ${res.termUsed ? 'badge-success' : 'badge-danger'}">${res.termUsed ? '✓ Có từ mục tiêu' : '✗ Thiếu từ mục tiêu'}</span>
               <span class="badge badge-primary">CEFR ${esc(res.cefr)}</span>
-              <span class="badge badge-neutral">Tone: ${esc(res.tone)}</span>
+              <span class="badge badge-neutral">${res.source === 'gemini' ? 'Gemini AI' : res.source === 'languagetool' ? 'LanguageTool' : 'Kiểm tra cục bộ'}</span>
             </div>
-            <div class="grm-corrected-row" style="margin-bottom:var(--space-2);">
-              <div class="grm-corrected-text">
-                <strong>Câu gợi ý chuẩn:</strong> ${esc(res.corrected)}
-                <button class="btn btn-ghost btn-sm btn-compact" type="button" data-action="speak-word" data-text="${esc(res.corrected)}" aria-label="Nghe câu chuẩn">${SVG.speaker}</button>
+            ${Array.isArray(res.errors) && res.errors.length ? `
+              <ul class="grm-error-list">
+                ${res.errors.map(err => `
+                  <li>
+                    <span class="wavy-miss">${esc(err.wrong)}</span> → <strong class="word-ok">${esc(err.fix)}</strong>
+                    <span class="grm-err-reason">(${esc(err.reason)})</span>
+                  </li>
+                `).join('')}
+              </ul>
+            ` : ''}
+            ${res.corrected ? `
+              <div class="grm-corrected-row" style="margin-bottom:var(--space-2);">
+                <div class="grm-corrected-text">
+                  <strong>${res.isCorrect ? 'Câu của bạn (chuẩn):' : 'Câu đã sửa đúng ngữ pháp:'}</strong> ${esc(res.corrected)}
+                  <button class="btn btn-ghost btn-sm btn-compact" type="button" data-action="speak-accent" data-accent="en-US" data-text="${esc(res.corrected)}" aria-label="Nghe câu chuẩn">${SVG.speaker}</button>
+                </div>
+                <div class="grm-corrected-actions">
+                  ${ui.grmCorrectedRecording ? `
+                    <button class="btn btn-danger btn-sm" type="button" data-action="stop-mic-now">${SVG.stop} Dừng &amp; Chấm</button>
+                  ` : `
+                    <button class="btn btn-secondary btn-sm" type="button" data-action="grm-corrected-mic" ${!micSupported || grmAnyBusy ? 'disabled' : ''}>
+                      ${SVG.mic} ${ui.grmCorrectedGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Đọc câu chuẩn'}
+                    </button>
+                  `}
+                </div>
               </div>
-              <div class="grm-corrected-actions">
-                ${ui.grmCorrectedRecording ? `
-                  <button class="btn btn-danger btn-sm" type="button" data-action="stop-mic-now">${SVG.stop} Dừng &amp; Chấm ngay</button>
-                ` : `
-                  <button class="btn btn-secondary btn-sm" type="button" data-action="grm-corrected-mic" ${!micSupported || grmAnyBusy ? 'disabled' : ''}>
-                    ${SVG.mic} ${ui.grmCorrectedGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Đọc câu mẫu'}
-                  </button>
-                `}
+            ` : ''}
+            ${res.exampleRef && res.exampleRef !== res.corrected && (!res.termUsed || res.score <= 45) ? `
+              <div style="font-size:0.86rem; color:var(--text-secondary); margin-bottom:var(--space-2);">
+                <strong>Ví dụ tham khảo:</strong> “${esc(res.exampleRef)}”
               </div>
-            </div>
-            ${ui.grmCorrectedRecording ? renderLiveMicMeter('Đang thu âm câu chuẩn... bấm "Dừng & Chấm ngay" khi đọc xong') : ''}
+            ` : ''}
+            ${ui.grmCorrectedRecording ? renderLiveMicMeter('Đang thu âm câu chuẩn... bấm "Dừng & Chấm"') : ''}
             ${ui.grmCorrectedGrading ? renderLiveGradingBox() : ''}
             ${!ui.grmCorrectedRecording && !ui.grmCorrectedGrading && ui.grmCorrectedPronResult ? renderCompactPronunciationCard(ui.grmCorrectedPronResult, res.corrected, {
               cardId: 'grm-corrected',
@@ -2663,7 +2797,7 @@
               closeSurface: 'grm-corrected'
             }) : ''}
             ${renderAudioStatusSlot()}
-            <div style="font-size:0.9rem; color:var(--text-secondary); margin-top:var(--space-2);"><strong>Nhận xét:</strong> ${esc(res.tip)}</div>
+            <div style="font-size:0.88rem; color:var(--text-secondary); margin-top:var(--space-1);"><strong>Nhận xét:</strong> ${esc(res.tip)}</div>
           </div>
         ` : ''}
       </div>
@@ -2682,67 +2816,44 @@
     return html.replace(re, '<mark class="reading-vocab-hl">$1</mark>');
   }
 
-  function renderSetReadingStage() {
-    const r = ui.setReading;
-    if (!r) return '';
-    const fullText = r.sentences.join(' ');
-
-    return `
-      <div class="card">
-        <div class="question-meta">
-          <h2>${esc(r.title)}</h2>
-          <button class="btn btn-secondary btn-sm" type="button" data-action="set-mode" data-mode="reading">Tạo bài đọc khác từ bộ từ</button>
-        </div>
-
-        <div class="audio-bar">
-          <button class="btn btn-primary btn-sm" type="button" data-action="speak-word" data-text="${esc(fullText)}">${SVG.play} Nghe cả bài đọc</button>
-          <button class="btn btn-secondary btn-sm" type="button" data-action="stop-audio">${SVG.stop} Dừng</button>
-          <span class="audio-status">Chạm vào thẻ từ để nghe mẫu</span>
-        </div>
-        ${renderAudioStatusSlot()}
-
-        <div class="passage-box">
-          ${r.sentences.map(s => `<p>${highlightReadingSentence(s, r.glossary)}</p>`).join('')}
-        </div>
-
-        <div class="pill-row" aria-label="Từ vựng xuất hiện trong bài">
-          ${r.glossary.map(g => `
-            <button class="filter-pill" type="button" data-action="speak-word" data-text="${esc(g.word)}" data-pos="${esc(g.pos)}" data-ipa="${esc(g.ipa)}" title="Nghe phát âm ${esc(g.word)}">
-              <strong>${esc(g.word)}</strong>
-            </button>
-          `).join('')}
-        </div>
-
-        ${r.questions.map((q, qi) => {
-          const picked = ui.setReadingAnswers[q.id];
-          const answered = typeof picked === 'number';
-          return `
-            <article class="question-card">
-              <p class="question-stem">Câu ${qi + 1}: ${esc(q.question)}</p>
-              <div class="option-list">
-                ${q.options.map((opt, oi) => {
-                  let cls = 'option-btn';
-                  if (answered) {
-                    if (oi === q.answer) cls += ' correct';
-                    else if (oi === picked) cls += ' wrong';
-                  }
-                  return `
-                    <button class="${cls}" type="button" data-action="set-reading-pick" data-qid="${q.id}" data-idx="${oi}" ${answered ? 'disabled' : ''}>
-                      <span class="option-key">${String.fromCharCode(65 + oi)}</span>
-                      <span>${esc(opt)}</span>
-                    </button>
-                  `;
-                }).join('')}
-              </div>
-              ${answered ? `<div class="explanation-box ${picked === q.answer ? 'is-correct' : 'is-wrong'}">${esc(q.explanation)}</div>` : ''}
-            </article>
-          `;
-        }).join('')}
-      </div>
-    `;
+  // All-in-One (∞) Loop: Independent random mastered word per step (each mode picks each word once per cycle)
+  function initAllInOne(masteredWords) {
+    ui.aioWords = [...(masteredWords || [])];
+    ui.aioDecks = [[], [], [], []];
+    ui.aioCycleIds = [];
+    ui.aioCurrentWord = null;
+    ui.aioLastWordId = '';
+    ui.aioRoundCount = 0;
+    ui.aioIndex = 0;
+    setupAioStep(0);
   }
 
-  // All-in-One (∞) Loop: Flashcard -> MCQ -> Dictation -> Speaking
+  function pickAioWordForStep(step) {
+    const pool = ui.aioWords || [];
+    if (!pool.length) return null;
+    if (step === 0) ui.aioCycleIds = [];
+    if (!Array.isArray(ui.aioDecks) || ui.aioDecks.length !== 4) {
+      ui.aioDecks = [[], [], [], []];
+    }
+    let deck = ui.aioDecks[step];
+    if (!deck || !deck.length) {
+      deck = shuffleArr(pool);
+      ui.aioDecks[step] = deck;
+    }
+    const usedInCycle = new Set(ui.aioCycleIds || []);
+    // Prefer a word in this step's deck not yet used in the current 4-step cycle and not equal to previous step
+    let pickIdx = deck.findIndex(w => !usedInCycle.has(w.id) && w.id !== ui.aioLastWordId);
+    if (pickIdx === -1) pickIdx = deck.findIndex(w => !usedInCycle.has(w.id));
+    if (pickIdx === -1) pickIdx = deck.findIndex(w => w.id !== ui.aioLastWordId);
+    if (pickIdx === -1) pickIdx = 0;
+    const [picked] = deck.splice(pickIdx, 1);
+    if (picked) {
+      ui.aioLastWordId = picked.id;
+      if (!usedInCycle.has(picked.id)) ui.aioCycleIds.push(picked.id);
+    }
+    return picked || null;
+  }
+
   function setupAioStep(step) {
     ui.aioStep = step;
     ui.aioFlipped = false;
@@ -2752,35 +2863,52 @@
     ui.aioRecording = false;
     ui.aioGrading = false;
     ui.aioPronReport = null;
-    const word = ui.aioWords[ui.aioIndex];
+    const word = pickAioWordForStep(step);
+    ui.aioCurrentWord = word;
     if (!word) return;
+    ui.aioRoundCount++;
+    const setObj = Store.getSetById(ui.activeSetId);
+    const distractorPool = (setObj && Array.isArray(setObj.words) && setObj.words.length) ? setObj.words : ui.aioWords;
     if (step === 1) {
-      const dist = pickDistinctDistractors(word, ui.aioWords, 3);
+      const dist = pickDistinctDistractors(word, distractorPool, 3);
       ui.aioOptions = shuffleArr([word, ...dist]);
+    }
+    if (step === 0 || step === 2) {
+      speakUS(word.word, { pos: word.pos || '', ipa: word.ipaUS || word.ipa || '' });
     }
   }
 
   function renderAllInOneStage() {
-    if (!ui.aioWords.length) return '';
-    if (ui.aioIndex >= ui.aioWords.length) {
-      ui.aioWords = shuffleArr(ui.aioWords);
-      ui.aioIndex = 0;
-    }
-    const w = ui.aioWords[ui.aioIndex];
+    if (!ui.aioWords.length) return renderNeedMasteredEmpty();
+    const w = ui.aioCurrentWord || pickAioWordForStep(ui.aioStep);
+    if (!w) return renderNeedMasteredEmpty();
+    ui.aioCurrentWord = w;
     const stepLabels = ['1. Flashcard', '2. Trắc nghiệm', '3. Dictation', '4. Speaking'];
 
     let inner = '';
     if (ui.aioStep === 0) {
+      if (ui.aioFlipped) setTimeout(() => ensureCardExamples(w), 0);
       inner = `
-        <div class="flashcard" data-action="aio-flip" tabindex="0" role="button" style="min-height:240px;">
-          <div class="fc-word-wrap">
-            <h2 class="fc-word">${esc(w.word)} <span style="font-size:1rem; color:var(--text-muted);">(${esc(w.pos)})</span></h2>
-            ${renderDualIpaRows(w, { centered: true })}
+        <div class="fc-flip-scene">
+          <div id="aio-flip-card" class="flashcard fc-flip-card ${ui.aioFlipped ? 'is-flipped' : ''}" data-action="aio-flip" tabindex="0" role="button" aria-pressed="${ui.aioFlipped}">
+            <div class="fc-face fc-face-front">
+              <div class="fc-word-wrap">
+                <h2 class="fc-word">${esc(w.word)} <span class="fc-pos">(${esc(w.pos)})</span></h2>
+                ${renderDualIpaRows(w, { centered: true, inline: true })}
+              </div>
+              <p class="fc-hint">Nhấp / Space để lật thẻ</p>
+            </div>
+            <div class="fc-face fc-face-back">
+              <div class="fc-back-body">
+                <p class="fc-meaning">${esc(w.meaning)}</p>
+                <div id="fc-back-examples" data-word-id="${esc(w.id)}">${renderBackExamplesInner(w)}</div>
+              </div>
+              <p class="fc-hint">Nhấp / Space để quay lại mặt trước</p>
+            </div>
           </div>
-          ${ui.aioFlipped ? `<div class="fc-back"><p class="fc-meaning">${esc(w.meaning)}</p></div>` : `<p class="fc-hint">Nhấn vào thẻ để xem nghĩa</p>`}
         </div>
         ${renderAudioStatusSlot()}
-        <div style="text-align:right; margin-top:var(--space-4);">
+        <div style="text-align:right; margin-top:var(--space-3);">
           <button class="btn btn-primary" type="button" data-action="aio-advance">Sang bước 2: Trắc nghiệm →</button>
         </div>
       `;
@@ -2798,17 +2926,17 @@
             return `<button class="${cls}" type="button" data-action="aio-mcq" data-idx="${idx}" ${answered ? 'disabled' : ''}><span class="option-key">${String.fromCharCode(65 + idx)}</span><span>${esc(opt.meaning)}</span></button>`;
           }).join('')}
         </div>
-        ${answered ? `<div style="text-align:right; margin-top:var(--space-4);"><button class="btn btn-primary" type="button" data-action="aio-advance">Sang bước 3: Dictation →</button></div>` : ''}
+        ${answered ? `<div style="text-align:right; margin-top:var(--space-3);"><button class="btn btn-primary" type="button" data-action="aio-advance">Sang bước 3: Dictation →</button></div>` : ''}
       `;
     } else if (ui.aioStep === 2) {
       inner = `
         <div class="audio-bar">
-          <button class="btn btn-primary btn-sm" type="button" data-action="speak-word" data-text="${esc(w.word)}" data-pos="${esc(w.pos)}" data-ipa="${esc(w.ipa)}">${SVG.speaker} Nghe từ</button>
-          <span class="audio-status">Gõ lại từ tiếng Anh nghĩa là: <strong>${esc(w.meaning)}</strong></span>
+          <button class="btn btn-primary btn-sm" type="button" data-action="speak-accent" data-accent="en-US" data-text="${esc(w.word)}" data-pos="${esc(w.pos)}" data-ipa="${esc(w.ipaUS || w.ipa)}">${SVG.speaker} Nghe US</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-action="speak-slow" data-text="${esc(w.word)}" data-pos="${esc(w.pos)}" data-ipa="${esc(w.ipa)}">Chậm (0.75x)</button>
         </div>
-        ${renderAudioStatusSlot()}
+        ${ui.aioFeedback ? renderAudioStatusSlot() : ''}
         <form id="aio-dict-form" class="toolbar" style="margin-bottom:0;">
-          <input id="aio-dict-input" class="input" type="text" autocomplete="off" placeholder="Gõ từ tiếng Anh..." value="${esc(ui.aioInput)}" ${ui.aioFeedback ? 'disabled' : ''} />
+          <input id="aio-dict-input" class="input" type="text" autocomplete="off" placeholder="Gõ chính xác từ bạn nghe được..." value="${esc(ui.aioInput)}" ${ui.aioFeedback ? 'disabled' : ''} />
           ${!ui.aioFeedback
             ? `<button class="btn btn-primary" type="submit">Kiểm tra</button>`
             : `<button class="btn btn-primary" type="button" data-action="aio-advance">Sang bước 4: Speaking →</button>`}
@@ -2822,23 +2950,22 @@
     } else {
       const micSupported = isMicAvailable();
       inner = `
-        ${renderAiEngineSlot()}
-        <div style="text-align:center; padding:var(--space-4) 0;">
-          <div style="color:var(--text-muted); font-size:0.88rem;">Bước cuối: Bật mic và phát âm chuẩn từ này</div>
-          <h2 class="fc-word" style="margin-top:var(--space-2);">${esc(w.word)}</h2>
-          ${renderDualIpaRows(w, { centered: true })}
-          <div class="vocab-meaning" style="margin-top:6px;">${esc(w.meaning)}</div>
+        ${(ui.aioRecording || ui.aioGrading) ? renderAiEngineSlot() : ''}
+        <div style="text-align:center; padding:var(--space-3) 0;">
+          <h2 class="fc-word">${esc(w.word)}</h2>
+          ${renderDualIpaRows(w, { centered: true, inline: true })}
+          <div class="vocab-meaning" style="margin-top:4px;">${esc(w.meaning)}</div>
           <div class="fc-mic-row">
             ${ui.aioRecording ? `
-              <button class="mic-btn recording" type="button" data-action="stop-mic-now">${SVG.stop} Dừng &amp; Chấm ngay</button>
+              <button class="mic-btn recording" type="button" data-action="stop-mic-now">${SVG.stop} Dừng &amp; Chấm</button>
             ` : `
               <button class="mic-btn" type="button" data-action="aio-mic" ${!micSupported || ui.aioGrading ? 'disabled' : ''}>
-                ${SVG.mic} ${ui.aioGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Nói & Chấm ONNX'}
+                ${SVG.mic} ${ui.aioGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Đọc & chấm'}
               </button>
             `}
           </div>
           ${renderAudioStatusSlot()}
-          ${ui.aioRecording ? renderLiveMicMeter(`Đang nghe từ “${w.word}”... bấm "Dừng & Chấm ngay" khi đọc xong`) : ''}
+          ${ui.aioRecording ? renderLiveMicMeter(`Đang nghe “${w.word}”... bấm "Dừng & Chấm"`) : ''}
           ${ui.aioGrading ? renderLiveGradingBox() : ''}
           ${!ui.aioRecording && !ui.aioGrading && ui.aioPronReport ? renderCompactPronunciationCard(ui.aioPronReport, w.word, {
             cardId: `aio-${w.id}`,
@@ -2846,8 +2973,8 @@
             closeSurface: 'aio'
           }) : ''}
         </div>
-        <div style="text-align:right; margin-top:var(--space-4);">
-          <button class="btn btn-primary" type="button" data-action="aio-advance">Hoàn tất từ &amp; sang từ mới ∞</button>
+        <div style="text-align:right; margin-top:var(--space-3);">
+          <button class="btn btn-primary" type="button" data-action="aio-advance">Vòng tiếp theo ∞</button>
         </div>
       `;
     }
@@ -2855,7 +2982,7 @@
     return `
       <div class="question-card" style="max-width:720px; margin:0 auto;">
         <div class="question-meta">
-          <span class="badge badge-primary">All-in-One ∞ • Từ ${ui.aioIndex + 1}/${ui.aioWords.length}</span>
+          <span class="badge badge-primary">All-in-One ∞ • Lượt ${ui.aioRoundCount} (${ui.aioWords.length} từ thuộc)</span>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             ${stepLabels.map((lbl, i) => `<span class="badge ${i === ui.aioStep ? 'badge-primary' : i < ui.aioStep ? 'badge-success' : 'badge-neutral'}">${lbl}</span>`).join('')}
           </div>
@@ -2866,6 +2993,11 @@
   }
 
   // Word Dash Split-Screen Arcade Game
+  function getDashBaseSec() {
+    const val = Number(Store.getState().settings?.dashTimeSec);
+    return Number.isFinite(val) ? Math.max(2, Math.min(10, val)) : 6.5;
+  }
+
   function startDashRoundTimer() {
     clearDashTimer();
     if (!ui.dashActive || ui.dashOver || ui.dashPaused) return;
@@ -2891,7 +3023,7 @@
           Store.recordDashScore(ui.dashScore);
         } else {
           const setObj = Store.getSetById(ui.activeSetId);
-          nextDashRound(setObj?.words);
+          nextDashRound(getMasteredWordsForSet(setObj), setObj?.words);
         }
         render();
       }
@@ -2900,6 +3032,7 @@
 
   function startDashGame(words) {
     clearDashTimer();
+    const baseMs = Math.round(getDashBaseSec() * 1000);
     ui.dashStarted = false;
     ui.dashActive = false;
     ui.dashOver = false;
@@ -2911,25 +3044,38 @@
     ui.dashTarget = null;
     ui.dashChoices = [];
     ui.dashFeedback = '';
-    ui.dashDurationMs = 6500;
-    ui.dashTimeLeftMs = 6500;
+    ui.dashDurationMs = baseMs;
+    ui.dashTimeLeftMs = baseMs;
   }
 
-  function nextDashRound(words) {
-    const primary = Array.isArray(words) && words.length >= 1 ? words : Store.getAllWords();
+  function nextDashRound(masteredWords, allTopicWords) {
+    const primary = Array.isArray(masteredWords) && masteredWords.length >= 1 ? masteredWords : [];
+    if (!primary.length) return;
     const target = primary[Math.floor(Math.random() * primary.length)];
-    const sameSetOthers = primary.filter(w => w.id !== target.id && w.word !== target.word && w.meaning !== target.meaning);
-    const distractorPool = sameSetOthers.length
-      ? sameSetOthers
+    const topicPool = Array.isArray(allTopicWords) && allTopicWords.length ? allTopicWords : primary;
+    const sameTopicOthers = topicPool.filter(w => w.id !== target.id && w.word !== target.word && w.meaning !== target.meaning);
+    const distractorPool = sameTopicOthers.length
+      ? sameTopicOthers
       : Store.getAllWords().filter(w => w.id !== target.id && w.word !== target.word && w.meaning !== target.meaning);
     const other = distractorPool.length
       ? distractorPool[Math.floor(Math.random() * distractorPool.length)]
       : target;
     ui.dashTarget = target;
     ui.dashChoices = Math.random() < 0.5 ? [target, other] : [other, target];
-    ui.dashDurationMs = Math.max(3200, 6500 - Math.min(2800, ui.dashStreak * 250));
+    const baseMs = Math.round(getDashBaseSec() * 1000);
+    ui.dashDurationMs = Math.max(1500, baseMs);
     ui.dashTimeLeftMs = ui.dashDurationMs;
     startDashRoundTimer();
+  }
+
+  function renderDashTimeSliderHtml() {
+    const sec = getDashBaseSec();
+    return `
+      <label class="dash-slider-wrap">
+        <span>Phản xạ: <strong id="dash-slider-val">${sec.toFixed(1)}s</strong></span>
+        <input id="dash-time-range" type="range" min="2" max="10" step="0.5" value="${sec}" aria-label="Thời gian phản xạ Word Dash (2 đến 10 giây)" />
+      </label>
+    `;
   }
 
   function renderWordDashStage() {
@@ -2939,7 +3085,10 @@
       return `
         <div class="empty-state dash-ready-card">
           <h2>Word Dash — Phản xạ nhanh 2 làn</h2>
-          <p>Đọc nghĩa tiếng Việt và chạm ngay vào làn từ tiếng Anh đúng trước khi hết giờ (hoặc dùng phím <strong>↑ / ↓</strong>, <strong>1 / 2</strong>). Kỷ lục hiện tại: <strong>${best} điểm</strong>.</p>
+          <p>Chạm làn đúng hoặc dùng phím <strong>↑ / ↓</strong> (<strong>1 / 2</strong>). Kỷ lục: <strong>${best} điểm</strong>.</p>
+          <div style="margin: var(--space-3) auto; max-width: 280px;">
+            ${renderDashTimeSliderHtml()}
+          </div>
           <button class="btn btn-primary" type="button" data-action="dash-start">${SVG.play} Bắt đầu Word Dash</button>
         </div>
       `;
@@ -2949,7 +3098,10 @@
       return `
         <div class="empty-state">
           <h2>Word Dash Kết thúc! Điểm: ${ui.dashScore}</h2>
-          <p>Kỷ lục cao nhất của bạn: <strong>${Store.getState().bestDashScore} điểm</strong>.</p>
+          <p>Kỷ lục cao nhất: <strong>${Store.getState().bestDashScore} điểm</strong>.</p>
+          <div style="margin: var(--space-3) auto; max-width: 280px;">
+            ${renderDashTimeSliderHtml()}
+          </div>
           <button class="btn btn-primary" type="button" data-action="dash-start">Chơi lại ngay</button>
         </div>
       `;
@@ -2961,7 +3113,8 @@
         <div class="dash-arena">
           <div class="dash-hud">
             <span>SCORE: <strong style="color:var(--accent-primary);">${ui.dashScore}</strong> ${ui.dashStreak >= 3 ? `<span class="badge badge-warm">x${ui.dashStreak}</span>` : ''}</span>
-            <div style="display:flex; align-items:center; gap:var(--space-2);">
+            <div style="display:flex; align-items:center; gap:var(--space-2); flex-wrap:wrap;">
+              ${renderDashTimeSliderHtml()}
               <span class="badge badge-neutral" style="font-family:var(--font-mono);" id="dash-timer-text">${(ui.dashTimeLeftMs / 1000).toFixed(1)}s</span>
               <button class="btn btn-ghost btn-sm btn-compact" type="button" data-action="dash-toggle-pause">${ui.dashPaused ? 'Tiếp tục' : 'Tạm dừng'}</button>
               <span class="dash-hearts" aria-label="Còn ${ui.dashHearts} mạng">${hearts}</span>
@@ -2979,23 +3132,15 @@
           </div>
 
           <div class="dash-lanes-interactive" role="group" aria-label="Chọn làn từ tiếng Anh">
-            <div class="dash-pad-card ${ui.dashLane === 0 ? 'is-runner' : ''}">
-              <button class="dash-pad-pick" type="button" data-action="dash-pick" data-lane="0" ${ui.dashPaused ? 'disabled' : ''}>
-                <span class="dash-pad-label">↑ Làn trên <span class="dash-key-hint">(↑ / 1)</span></span>
-                <span class="dash-pad-word">${esc(ui.dashChoices[0]?.word || '')}</span>
-              </button>
-              ${ui.dashChoices[0] ? `<div class="dash-pad-ipa">${renderDualIpaRows(ui.dashChoices[0], { compact: true, inline: true })}</div>` : ''}
-            </div>
-            <div class="dash-pad-card ${ui.dashLane === 1 ? 'is-runner' : ''}">
-              <button class="dash-pad-pick" type="button" data-action="dash-pick" data-lane="1" ${ui.dashPaused ? 'disabled' : ''}>
-                <span class="dash-pad-label">↓ Làn dưới <span class="dash-key-hint">(↓ / 2)</span></span>
-                <span class="dash-pad-word">${esc(ui.dashChoices[1]?.word || '')}</span>
-              </button>
-              ${ui.dashChoices[1] ? `<div class="dash-pad-ipa">${renderDualIpaRows(ui.dashChoices[1], { compact: true, inline: true })}</div>` : ''}
-            </div>
+            <button class="dash-pad-card dash-pad-simple ${ui.dashLane === 0 ? 'is-runner' : ''}" type="button" data-action="dash-pick" data-lane="0" ${ui.dashPaused ? 'disabled' : ''}>
+              <span class="dash-pad-label">↑ Làn trên <span class="dash-key-hint">(↑ / 1)</span></span>
+              <span class="dash-pad-word">${esc(ui.dashChoices[0]?.word || '')}</span>
+            </button>
+            <button class="dash-pad-card dash-pad-simple ${ui.dashLane === 1 ? 'is-runner' : ''}" type="button" data-action="dash-pick" data-lane="1" ${ui.dashPaused ? 'disabled' : ''}>
+              <span class="dash-pad-label">↓ Làn dưới <span class="dash-key-hint">(↓ / 2)</span></span>
+              <span class="dash-pad-word">${esc(ui.dashChoices[1]?.word || '')}</span>
+            </button>
           </div>
-
-          ${renderAudioStatusSlot()}
         </div>
       </div>
     `;
@@ -3978,7 +4123,7 @@
         <section class="card">
           <h2>Học tập &amp; Giọng đọc</h2>
           <div style="display:grid; gap:var(--space-3);">
-            <label>Mục tiêu / ngày
+            <label>Mục tiêu từ thuộc / ngày
               <input id="daily-goal-input" class="input" type="number" min="5" max="200" step="5" value="${state.dailyGoal}" style="width:100%; margin-top:6px;" />
             </label>
             <label>Giọng đọc
@@ -4336,6 +4481,7 @@
       const setObj = Store.getSetById(ui.activeSetId);
       if (setObj) {
         if (btn.dataset.mode === 'overview') {
+          flushDashScoreIfActive();
           stopAllAudio();
           clearAudioStatus();
           stopAnyActiveMic();
@@ -4490,10 +4636,12 @@
       const targetIdx = ui.fcWords.findIndex(w => w.id === btn.dataset.id);
       if (targetIdx >= 0) {
         ui.fcIndex = targetIdx;
-        ui.fcFlipped = true;
+        ui.fcFlipped = false;
         ui.fcMicResult = null;
         ui.fcFamilyPreview = null;
         render();
+        const jumped = ui.fcWords[ui.fcIndex];
+        if (jumped) speakUS(jumped.word, { pos: jumped.pos || '', ipa: jumped.ipaUS || jumped.ipa || '' });
       }
       return;
     }
@@ -4556,17 +4704,18 @@
     // Flashcard controls
     if (act === 'fc-flip') {
       if (
+        e.target.closest('.fc-enrichment') ||
+        e.target.closest('.fc-family-chip') ||
         e.target.closest('.fc-family-preview') ||
         e.target.closest('.dual-ipa-play') ||
         e.target.closest('.compact-pron-card') ||
         e.target.closest('.fc-mic-row') ||
         e.target.closest('.mic-meter-box') ||
         e.target.closest('.mic-grading-box') ||
+        e.target.closest('button') ||
         e.target.closest('audio')
       ) return;
-      ui.fcFlipped = !ui.fcFlipped;
-      ui.fcFamilyPreview = null;
-      render();
+      flipActiveFlashcard();
       return;
     }
     if (act === 'fc-prev') {
@@ -4574,14 +4723,20 @@
       clearAutoPlay();
       clearAudioStatus();
       ui.fcIndex = (ui.fcIndex - 1 + ui.fcWords.length) % ui.fcWords.length;
-      ui.fcFlipped = false; ui.fcMicResult = null; ui.fcFamilyPreview = null; render(); return;
+      ui.fcFlipped = false; ui.fcMicResult = null; ui.fcFamilyPreview = null; render();
+      const c = ui.fcWords[ui.fcIndex];
+      if (c) speakUS(c.word, { pos: c.pos || '', ipa: c.ipaUS || c.ipa || '' });
+      return;
     }
     if (act === 'fc-next') {
       stopAnyActiveMic();
       clearAutoPlay();
       clearAudioStatus();
       ui.fcIndex = (ui.fcIndex + 1) % ui.fcWords.length;
-      ui.fcFlipped = false; ui.fcMicResult = null; ui.fcFamilyPreview = null; render(); return;
+      ui.fcFlipped = false; ui.fcMicResult = null; ui.fcFamilyPreview = null; render();
+      const c = ui.fcWords[ui.fcIndex];
+      if (c) speakUS(c.word, { pos: c.pos || '', ipa: c.ipaUS || c.ipa || '' });
+      return;
     }
     if (act === 'fc-shuffle') {
       stopAnyActiveMic();
@@ -4590,7 +4745,10 @@
       ui.fcWords = shuffleArr(ui.fcWords);
       ui.fcIndex = 0; ui.fcFlipped = false; ui.fcMicResult = null; ui.fcFamilyPreview = null;
       showToast('Đã trộn thứ tự thẻ.');
-      render(); return;
+      render();
+      const c = ui.fcWords[0];
+      if (c) speakUS(c.word, { pos: c.pos || '', ipa: c.ipaUS || c.ipa || '' });
+      return;
     }
     if (act === 'fc-autoplay') {
       if (ui.fcAutoPlay) { clearAutoPlay(); render(); return; }
@@ -4599,11 +4757,10 @@
       const step = () => {
         if (!ui.fcAutoPlay || !ui.fcWords.length) return;
         const card = ui.fcWords[ui.fcIndex];
-        speakEntry(card.word, { pos: card.pos || '', ipa: card.ipa || '' });
+        speakUS(card.word, { pos: card.pos || '', ipa: card.ipaUS || card.ipa || '' });
         autoPlayTimer = setTimeout(() => {
           if (!ui.fcAutoPlay) return;
-          ui.fcFlipped = true;
-          render();
+          flipActiveFlashcard(true);
           autoPlayTimer = setTimeout(() => {
             if (!ui.fcAutoPlay) return;
             ui.fcIndex = (ui.fcIndex + 1) % ui.fcWords.length;
@@ -4705,6 +4862,8 @@
         ui.fcMicResult = null;
         ui.fcFamilyPreview = null;
         render();
+        const nextCard = ui.fcWords[ui.fcIndex];
+        if (nextCard) speakUS(nextCard.word, { pos: nextCard.pos || '', ipa: nextCard.ipaUS || nextCard.ipa || '' });
       }
       return;
     }
@@ -4723,13 +4882,13 @@
     // Context & Phrase Practice
     if (act === 'ctx-tab') {
       const setObj = Store.getSetById(ui.activeSetId);
-      if (setObj) initContextSession(setObj.words, btn.dataset.tab, false);
+      if (setObj) initContextSession(getMasteredWordsForSet(setObj), btn.dataset.tab, false, setObj.words);
       render();
       return;
     }
     if (act === 'ctx-global-fallback') {
       const setObj = Store.getSetById(ui.activeSetId);
-      initContextSession(setObj ? setObj.words : [], ui.ctxTab, true);
+      initContextSession(setObj ? getMasteredWordsForSet(setObj) : [], ui.ctxTab, true, setObj?.words);
       render();
       return;
     }
@@ -4745,12 +4904,14 @@
       if (ui.ctxSelected !== null) return;
       const idx = Number(btn.dataset.idx);
       const q = ui.ctxItems[ui.ctxIndex];
-      const ok = q.options[idx] === q.answer;
+      const pickedOpt = q.options[idx];
+      const ok = pickedOpt === q.answer;
       ui.ctxSelected = idx;
       if (ok) ui.ctxScore++;
       if (q.wordId) Store.recordQuizVocab(q.wordId, ok, 'context');
       render();
-      speakEntry(q.stem.replace('______', q.answer));
+      const optWord = findWordByText(pickedOpt);
+      speakUS(pickedOpt, { pos: optWord?.pos || q.pos || '', ipa: optWord?.ipaUS || optWord?.ipa || '' });
       return;
     }
     if (act === 'ctx-next') {
@@ -4768,7 +4929,7 @@
     }
     if (act === 'ctx-restart') {
       const setObj = Store.getSetById(ui.activeSetId);
-      if (setObj) initContextSession(setObj.words, ui.ctxTab, ui.ctxGlobalFallback);
+      if (setObj) initContextSession(getMasteredWordsForSet(setObj), ui.ctxTab, ui.ctxGlobalFallback, setObj.words);
       render();
       return;
     }
@@ -4780,7 +4941,7 @@
     }
     if (act === 'match-restart') {
       const setObj = Store.getSetById(ui.activeSetId);
-      if (setObj) initMatchGame(setObj.words);
+      if (setObj) initMatchGame(getMasteredWordsForSet(setObj));
       render();
       return;
     }
@@ -4801,7 +4962,7 @@
       render();
       if (ui.learnAutoPlay) {
         const cur = ui.learnItems[ui.learnIndex]?.target;
-        if (cur) speakEntry(cur.word, { pos: cur.pos || '', ipa: cur.ipa || '' });
+        if (cur) speakUS(cur.word, { pos: cur.pos || '', ipa: cur.ipaUS || cur.ipa || '' });
       }
       return;
     }
@@ -4812,13 +4973,17 @@
       render();
       if (ui.learnAutoPlay) {
         const nextT = ui.learnItems[ui.learnIndex]?.target;
-        if (nextT) speakEntry(nextT.word, { pos: nextT.pos || '', ipa: nextT.ipa || '' });
+        if (nextT) speakUS(nextT.word, { pos: nextT.pos || '', ipa: nextT.ipaUS || nextT.ipa || '' });
       }
       return;
     }
     if (act === 'learn-restart') {
       const setObj = Store.getSetById(ui.activeSetId);
-      if (setObj) startLearnSession(setObj.words);
+      if (setObj) {
+        startLearnSession(getMasteredWordsForSet(setObj), setObj.words);
+        const firstT = ui.learnItems[0]?.target;
+        if (firstT && ui.learnAutoPlay) speakUS(firstT.word, { pos: firstT.pos || '', ipa: firstT.ipaUS || firstT.ipa || '' });
+      }
       render(); return;
     }
 
@@ -4848,7 +5013,7 @@
       const inp = document.getElementById('dictation-input');
       if (inp) inp.focus();
       const nextWord = ui.dictItems[ui.dictIndex];
-      if (nextWord) speakEntry(nextWord.word, { pos: nextWord.pos || '', ipa: nextWord.ipa || '' });
+      if (nextWord) speakUS(nextWord.word, { pos: nextWord.pos || '', ipa: nextWord.ipaUS || nextWord.ipa || '' });
       return;
     }
 
@@ -5250,7 +5415,7 @@
         const res = await AI.evaluateSentenceWithAI(ui.grmInput, t);
         if (ui.view !== 'set' || ui.setMode !== 'grammar' || ui.activeSetId !== startSetId || ui.grmIndex !== startIdx) return;
         ui.grmResult = res;
-        Store.reviewVocab(t.id, res.termUsed && res.score >= 75 ? 'good' : 'hard');
+        Store.reviewVocab(t.id, res.isCorrect && res.termUsed && res.score >= 75 ? 'good' : 'hard', { preserveMastered: true });
       } catch (err) {
         if (ui.view !== 'set' || ui.setMode !== 'grammar' || ui.activeSetId !== startSetId || ui.grmIndex !== startIdx) return;
         showToast(err?.message || 'Không thể chấm câu lúc này.');
@@ -5277,25 +5442,31 @@
       return;
     }
 
-    // Set Reading MCQ
-    if (act === 'set-reading-pick') {
-      if (typeof ui.setReadingAnswers[btn.dataset.qid] === 'number') return;
-      ui.setReadingAnswers[btn.dataset.qid] = Number(btn.dataset.idx);
-      render(); return;
-    }
-
     // All-in-One
-    if (act === 'aio-flip') { ui.aioFlipped = !ui.aioFlipped; render(); return; }
+    if (act === 'aio-flip') {
+      if (e.target.closest('button') || e.target.closest('.dual-ipa-play')) return;
+      ui.aioFlipped = !ui.aioFlipped;
+      const aioEl = document.getElementById('aio-flip-card');
+      if (aioEl) {
+        aioEl.classList.toggle('is-flipped', ui.aioFlipped);
+        aioEl.setAttribute('aria-pressed', String(ui.aioFlipped));
+        if (ui.aioFlipped && ui.aioCurrentWord) ensureCardExamples(ui.aioCurrentWord);
+      } else {
+        render();
+      }
+      return;
+    }
     if (act === 'aio-mcq') {
       if (ui.aioSelected !== null) return;
       const idx = Number(btn.dataset.idx);
-      const w = ui.aioWords[ui.aioIndex];
+      const w = ui.aioCurrentWord;
+      if (!w) return;
       ui.aioSelected = idx;
       Store.recordQuizVocab(w.id, ui.aioOptions[idx]?.id === w.id, 'quiz');
       render(); return;
     }
     if (act === 'aio-mic') {
-      const w = ui.aioWords[ui.aioIndex];
+      const w = ui.aioCurrentWord;
       if (!w) return;
       stopAnyActiveMic();
       const sess = micSessionId;
@@ -5333,14 +5504,15 @@
     if (act === 'aio-advance') {
       stopAnyActiveMic();
       clearAudioStatus();
-      if (ui.aioStep < 3) setupAioStep(ui.aioStep + 1);
-      else { ui.aioIndex++; setupAioStep(0); }
+      setupAioStep((ui.aioStep + 1) % 4);
       render(); return;
     }
 
     // Word Dash
     if (act === 'dash-start') {
       const setObj = Store.getSetById(ui.activeSetId);
+      const mastered = getMasteredWordsForSet(setObj);
+      if (!mastered.length) { render(); return; }
       clearDashTimer();
       ui.dashStarted = true;
       ui.dashActive = true;
@@ -5350,8 +5522,8 @@
       ui.dashHearts = 3;
       ui.dashStreak = 0;
       ui.dashLane = 0;
-      ui.dashFeedback = 'Chạm trực tiếp vào làn đúng hoặc dùng phím ↑ / ↓';
-      nextDashRound(setObj?.words);
+      ui.dashFeedback = '';
+      nextDashRound(mastered, setObj?.words);
       render();
       return;
     }
@@ -5499,7 +5671,6 @@
       ui.dashStreak++;
       ui.dashScore += 10 + Math.min(20, ui.dashStreak * 2);
       ui.dashFeedback = `Chuẩn! "${picked.word}" (+${10 + Math.min(20, ui.dashStreak * 2)} điểm)`;
-      speakEntry(picked.word, { pos: picked.pos || '', ipa: picked.ipa || '' });
       Store.recordQuizVocab(picked.id, true, 'quiz');
     } else {
       ui.dashStreak = 0;
@@ -5513,7 +5684,7 @@
       clearDashTimer();
       Store.recordDashScore(ui.dashScore);
     } else {
-      nextDashRound(setObj?.words);
+      nextDashRound(getMasteredWordsForSet(setObj), setObj?.words);
     }
     render();
   }
@@ -5605,7 +5776,8 @@
         if (inp) inp.focus();
         return;
       }
-      const w = ui.aioWords[ui.aioIndex];
+      const w = ui.aioCurrentWord;
+      if (!w) return;
       const res = AI.gradeDictation(ui.aioInput, w.word);
       ui.aioFeedback = {
         ok: res.exact,
@@ -5683,6 +5855,15 @@
       }
     } else if (e.target.id === 'grammar-textarea') {
       ui.grmInput = e.target.value;
+    } else if (e.target.id === 'dash-time-range') {
+      const sec = Math.max(2, Math.min(10, Number(e.target.value) || 6.5));
+      Store.updateSettings({ dashTimeSec: sec });
+      const lbl = document.getElementById('dash-slider-val');
+      if (lbl) lbl.textContent = `${sec.toFixed(1)}s`;
+      if (ui.dashActive && !ui.dashOver) {
+        ui.dashDurationMs = Math.round(sec * 1000);
+        ui.dashTimeLeftMs = Math.min(ui.dashTimeLeftMs, ui.dashDurationMs);
+      }
     } else if (e.target.id === 'custom-spk-input') {
       ui.customSpkText = e.target.value;
     }
@@ -5694,7 +5875,11 @@
     else if (id === 'learn-mode-select') {
       ui.learnMode = e.target.value;
       const setObj = Store.getSetById(ui.activeSetId);
-      if (setObj) startLearnSession(setObj.words);
+      if (setObj) {
+        startLearnSession(getMasteredWordsForSet(setObj), setObj.words);
+        const firstT = ui.learnItems[0]?.target;
+        if (firstT && ui.learnAutoPlay) speakUS(firstT.word, { pos: firstT.pos || '', ipa: firstT.ipaUS || firstT.ipa || '' });
+      }
       render();
     } else if (id === 'accent-select') {
       Store.updateSettings({ ttsAccent: e.target.value });
@@ -5748,7 +5933,14 @@
       if (isAioCard || (e.code === 'Space' && !isOtherBtn)) {
         e.preventDefault();
         ui.aioFlipped = !ui.aioFlipped;
-        render();
+        const aioEl = document.getElementById('aio-flip-card');
+        if (aioEl) {
+          aioEl.classList.toggle('is-flipped', ui.aioFlipped);
+          aioEl.setAttribute('aria-pressed', String(ui.aioFlipped));
+          if (ui.aioFlipped && ui.aioCurrentWord) ensureCardExamples(ui.aioCurrentWord);
+        } else {
+          render();
+        }
         return;
       }
     }
@@ -5762,7 +5954,7 @@
       render();
       if (ui.learnAutoPlay) {
         const nextT = ui.learnItems[ui.learnIndex]?.target;
-        if (nextT) speakEntry(nextT.word, { pos: nextT.pos || '', ipa: nextT.ipa || '' });
+        if (nextT) speakUS(nextT.word, { pos: nextT.pos || '', ipa: nextT.ipaUS || nextT.ipa || '' });
       }
       return;
     }
@@ -5782,17 +5974,20 @@
     if (e.code === 'Space' || (e.key === 'Enter' && isFlashcardSurface)) {
       if (isInteractiveEl && !isFlashcardSurface) return;
       e.preventDefault();
-      ui.fcFlipped = !ui.fcFlipped;
-      render();
+      flipActiveFlashcard();
     } else if (ui.setMode === 'overview' && ui.view === 'set') {
       if (e.key === 'ArrowRight') {
         stopAnyActiveMic(); clearAutoPlay(); clearAudioStatus();
         ui.fcIndex = (ui.fcIndex + 1) % ui.fcWords.length; ui.fcFlipped = false; ui.fcMicResult = null; ui.fcFamilyPreview = null; render();
+        const c = ui.fcWords[ui.fcIndex];
+        if (c) speakUS(c.word, { pos: c.pos || '', ipa: c.ipaUS || c.ipa || '' });
       } else if (e.key === 'ArrowLeft') {
         stopAnyActiveMic(); clearAutoPlay(); clearAudioStatus();
         ui.fcIndex = (ui.fcIndex - 1 + ui.fcWords.length) % ui.fcWords.length; ui.fcFlipped = false; ui.fcMicResult = null; ui.fcFamilyPreview = null; render();
+        const c = ui.fcWords[ui.fcIndex];
+        if (c) speakUS(c.word, { pos: c.pos || '', ipa: c.ipaUS || c.ipa || '' });
       }
-    } else if (ui.fcFlipped && ['1', '2', '3', '4'].includes(e.key)) {
+    } else if ((ui.setMode === 'srs' || ui.view === 'srs') && ['1', '2', '3', '4'].includes(e.key)) {
       const map = { '1': 'again', '2': 'hard', '3': 'good', '4': 'easy' };
       const card = ui.fcWords[ui.fcIndex];
       if (card) {
@@ -5802,7 +5997,10 @@
         ui.fcIndex++;
         ui.fcFlipped = false;
         ui.fcMicResult = null;
+        ui.fcFamilyPreview = null;
         render();
+        const nextCard = ui.fcWords[ui.fcIndex];
+        if (nextCard) speakUS(nextCard.word, { pos: nextCard.pos || '', ipa: nextCard.ipaUS || nextCard.ipa || '' });
       }
     }
   });

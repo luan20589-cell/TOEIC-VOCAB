@@ -1012,6 +1012,115 @@ window.ToeicDictionary = (function () {
     };
   }
 
+  const EXAMPLES_CACHE_KEY = 'toeic_fc_examples_cache_v1';
+  const EXAMPLES_CACHE_MAX = 250;
+  let examplesCache = (function loadExamplesCache() {
+    try {
+      const raw = localStorage.getItem(EXAMPLES_CACHE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  })();
+
+  function saveExamplesCache() {
+    try {
+      const keys = Object.keys(examplesCache);
+      if (keys.length > EXAMPLES_CACHE_MAX) {
+        keys.sort((a, b) => (examplesCache[a]?.ts || 0) - (examplesCache[b]?.ts || 0));
+        keys.slice(0, keys.length - 200).forEach(k => delete examplesCache[k]);
+      }
+      localStorage.setItem(EXAMPLES_CACHE_KEY, JSON.stringify(examplesCache));
+    } catch (_) { /* ignore quota */ }
+  }
+
+  function getCachedWordExamples(word) {
+    const key = normalizeQuery(word).toLowerCase();
+    if (!key) return null;
+    const hit = examplesCache[key];
+    return hit && Array.isArray(hit.items) && hit.items.length ? hit.items : null;
+  }
+
+  async function translateSentenceEnToVi(sentence) {
+    const clean = String(sentence || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    try {
+      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean)}&langpair=en|vi`;
+      const res = await fetchJsonWithTimeout(url, 6000);
+      if (res.ok && res.data && typeof res.data === 'object') {
+        return cleanMyMemoryText(res.data?.responseData?.translatedText, clean);
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  function extractFreeDictExamples(data, word) {
+    if (!Array.isArray(data)) return [];
+    const seen = new Set();
+    const preferred = [];
+    const others = [];
+    const stem = String(word || '').trim().toLowerCase().replace(/[^a-z\s-]/g, '').split(/\s+/)[0] || '';
+    data.forEach(entry => {
+      (Array.isArray(entry?.meanings) ? entry.meanings : []).forEach(m => {
+        (Array.isArray(m?.definitions) ? m.definitions : []).forEach(d => {
+          const ex = String(d?.example || '').replace(/\s+/g, ' ').trim();
+          if (!ex || ex.length < 12 || ex.length > 200) return;
+          const low = ex.toLowerCase();
+          if (seen.has(low)) return;
+          seen.add(low);
+          if (stem && stem.length >= 3 && low.includes(stem.slice(0, Math.min(stem.length, 5)))) {
+            preferred.push(ex);
+          } else {
+            others.push(ex);
+          }
+        });
+      });
+    });
+    return [...preferred, ...others].slice(0, 2);
+  }
+
+  async function getWordExamplesWithVi(word, fallbackExample) {
+    const norm = normalizeQuery(word);
+    const key = norm.toLowerCase();
+    const fb = String(fallbackExample || '').replace(/\s+/g, ' ').trim();
+    if (!key) return fb ? [{ en: fb, vi: '', source: 'toeic' }] : [];
+
+    const cached = getCachedWordExamples(norm);
+    if (cached && cached.some(it => it.vi)) return cached;
+
+    let enList = [];
+    let fromFreeDict = false;
+    if (isOnline()) {
+      const p1Url = `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(key)}`;
+      const p1Res = await fetchJsonWithTimeout(p1Url, 5500);
+      if (p1Res.ok && p1Res.data) {
+        enList = extractFreeDictExamples(p1Res.data, norm);
+        fromFreeDict = enList.length > 0;
+      }
+    }
+
+    const items = enList.map(en => ({ en, vi: '', source: 'free-dictionary-api' }));
+    if (items.length < 2 && fb && !items.some(it => it.en.toLowerCase() === fb.toLowerCase())) {
+      items.push({ en: fb, vi: '', source: 'toeic' });
+    }
+    const finalItems = items.slice(0, 2);
+
+    if (isOnline() && finalItems.length) {
+      const translated = await Promise.all(finalItems.map(it => translateSentenceEnToVi(it.en)));
+      finalItems.forEach((it, idx) => {
+        if (translated[idx]) it.vi = translated[idx];
+      });
+    }
+
+    if (finalItems.length && (fromFreeDict || finalItems.some(it => it.vi))) {
+      examplesCache[key] = { items: finalItems, ts: Date.now() };
+      saveExamplesCache();
+    }
+    return finalItems;
+  }
+
   function getCacheStats() {
     let bytes = 0;
     try {
@@ -1028,8 +1137,10 @@ window.ToeicDictionary = (function () {
 
   function clearCache() {
     memoryCache = {};
+    examplesCache = {};
     try {
       localStorage.removeItem(CACHE_KEY);
+      localStorage.removeItem(EXAMPLES_CACHE_KEY);
     } catch (_) {}
   }
 
@@ -1042,6 +1153,8 @@ window.ToeicDictionary = (function () {
     searchLocal,
     isVietnameseQuery,
     findSpellSuggestions,
+    getCachedWordExamples,
+    getWordExamplesWithVi,
     getCacheStats,
     clearCache,
     _setProvidersForTest

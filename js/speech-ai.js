@@ -2584,66 +2584,297 @@ Return ONLY valid JSON with this exact schema:
     return false;
   }
 
-  function evaluateSentenceLocally(sentence, wordItem) {
+  function runLocalGrammarRules(rawText) {
+    let text = String(rawText || '').trim();
+    const errors = [];
+    if (!text) return { corrected: '', errors };
+
+    const applyRule = (regex, getReplacement, getReason) => {
+      text = text.replace(regex, (...args) => {
+        const match = args[0];
+        const fix = typeof getReplacement === 'function' ? getReplacement(...args) : getReplacement;
+        if (fix !== match) {
+          errors.push({ wrong: match, fix, reason: typeof getReason === 'function' ? getReason(match, fix) : getReason });
+        }
+        return fix;
+      });
+    };
+
+    // Repeated adjacent words (e.g. "the the")
+    applyRule(/\b([a-z]+)\s+\1\b/gi, (_m, w) => w, (m, f) => `Lặp từ "${m}" → dùng "${f}".`);
+
+    // Classic Vietnamese learner error: "am/is/are/was/were agree"
+    applyRule(/\b(am|is|are|was|were)\s+agree\b/gi, (_m, aux) => {
+      const low = aux.toLowerCase();
+      if (low === 'is') return 'agrees';
+      if (low === 'was' || low === 'were') return 'agreed';
+      return 'agree';
+    }, (m, f) => `"agree" là động từ thường, không đi với to be ("${m}" → "${f}").`);
+
+    // "a" before vowel sound (skip uni-/use-/one-/eu-)
+    applyRule(/\b(a)\s+((?!uni|use|user|useful|usual|euro|one|once)[aeiou][a-z]+)\b/gi, (m, a, next) => {
+      return `${a === 'A' ? 'An' : 'an'} ${next}`;
+    }, (m, f) => `Trước nguyên âm dùng mạo từ "an" ("${m}" → "${f}").`);
+
+    // "an" before consonant sound (skip silent-h hour/honest/honor/heir)
+    applyRule(/\b(an)\s+((?!hour|honest|honor|honour|heir)[bcdfghjklmnpqrstvwxyz][a-z]+)\b/gi, (m, an, next) => {
+      return `${an === 'An' ? 'A' : 'a'} ${next}`;
+    }, (m, f) => `Trước phụ âm dùng mạo từ "a" ("${m}" → "${f}").`);
+
+    // Plural subject + singular verb
+    applyRule(/\b(they|we|you)\s+(is|was|has|doesn't|does not)\b/gi, (_m, subj, v) => {
+      const map = { is: 'are', was: 'were', has: 'have', "doesn't": "don't", 'does not': 'do not' };
+      return `${subj} ${map[v.toLowerCase()] || v}`;
+    }, (m, f) => `Hòa hợp chủ ngữ–động từ ("${m}" → "${f}").`);
+
+    // "I" + wrong auxiliary
+    applyRule(/\b(I)\s+(is|are|has|doesn't|does not)\b/g, (_m, subj, v) => {
+      const map = { is: 'am', are: 'am', has: 'have', "doesn't": "don't", 'does not': 'do not' };
+      return `${subj} ${map[v.toLowerCase()] || v}`;
+    }, (m, f) => `Hòa hợp với chủ ngữ "I" ("${m}" → "${f}").`);
+
+    // 3rd-person singular subject + common bare verb
+    const thirdMap = {
+      go: 'goes', have: 'has', do: 'does', "don't": "doesn't", 'do not': 'does not',
+      make: 'makes', take: 'takes', need: 'needs', want: 'wants', work: 'works',
+      sign: 'signs', agree: 'agrees', review: 'reviews', send: 'sends', pay: 'pays',
+      confirm: 'confirms', resolve: 'resolves', provide: 'provides', manage: 'manages',
+      prepare: 'prepares', submit: 'submits', attend: 'attends', require: 'requires',
+      include: 'includes', offer: 'offers', accept: 'accepts', cancel: 'cancels',
+      are: 'is', were: 'was'
+    };
+    const thirdRe = new RegExp(`\\b(he|she|it)\\s+(${Object.keys(thirdMap).join('|')})\\b`, 'gi');
+    applyRule(thirdRe, (_m, subj, v) => `${subj} ${thirdMap[v.toLowerCase()] || v}`, (m, f) => `Chủ ngữ ngôi thứ 3 số ít cần chia động từ ("${m}" → "${f}").`);
+
+    // Modal / do-support / infinitive "to" followed by -ed / -s on common regular verbs
+    applyRule(/\b(will|would|can|could|should|must|may|might|did not|didn't|does not|doesn't|do not|don't)\s+([a-z]{3,}ed)\b/gi, (_m, aux, verb) => {
+      const base = verb.toLowerCase().endsWith('ied') ? `${verb.slice(0, -3)}y` : verb.slice(0, -2);
+      return `${aux} ${base}`;
+    }, (m, f) => `Sau trợ động từ/động từ khuyết thiếu dùng nguyên thể không "ed" ("${m}" → "${f}").`);
+
+    // Missing article before common countable workplace nouns ("to office" -> "to the office")
+    applyRule(/\b(to|at|in)\s+(office|meeting|company|department|contract|agreement)\b/gi, (_m, prep, noun) => `${prep} the ${noun}`, (m, f) => `Thiếu mạo từ "the" trước danh từ đếm được ("${m}" → "${f}").`);
+
+    // Coordinated 3rd-person singular verb ("She goes ... and sign" -> "and signs")
+    const thirdCoordRe = new RegExp(`(\\b(?:he|she|it)\\b[^.!?]*?\\band\\s+)(${Object.keys(thirdMap).filter(k => !k.includes("'") && !k.includes(' ') && k !== 'are' && k !== 'were').join('|')})\\b`, 'gi');
+    applyRule(thirdCoordRe, (_m, prefix, v) => `${prefix}${thirdMap[v.toLowerCase()] || v}`, (m, f) => {
+      const fixedV = f.split(/\s+/).pop();
+      const origV = m.split(/\s+/).pop();
+      return `Động từ nối sau "and" cũng phải chia theo ngôi thứ 3 số ít ("${origV}" → "${fixedV}").`;
+    });
+
+    // Capitalize first letter & ending punctuation
+    if (/^[a-z]/.test(text)) {
+      const fixed = text.charAt(0).toUpperCase() + text.slice(1);
+      errors.push({ wrong: text.charAt(0), fix: fixed.charAt(0), reason: 'Cần viết hoa chữ cái đầu câu.' });
+      text = fixed;
+    }
+    if (!/[.!?]$/.test(text)) {
+      errors.push({ wrong: '(thiếu dấu câu)', fix: '.', reason: 'Cần kết thúc câu bằng dấu chấm (.), chấm hỏi (?) hoặc chấm than (!).' });
+      text = `${text}.`;
+    }
+
+    return { corrected: text, errors };
+  }
+
+  function translateLtMessageVi(msg, ruleId, categoryId) {
+    const m = String(msg || '');
+    const r = String(ruleId || '').toUpperCase();
+    const c = String(categoryId || '').toUpperCase();
+    if (r.includes('EN_A_VS_AN') || /Use 'an'|Use 'a'/i.test(m)) return `Sai mạo từ a/an: ${m}`;
+    if (r.includes('SUBJECT_VERB') || r.includes('HE_VERB_AGR') || /agreement|singular|plural/i.test(m)) return `Lỗi hòa hợp chủ ngữ – động từ: ${m}`;
+    if (c === 'TYPOS' || r.includes('MORFOLOGIK_RULE')) return `Lỗi chính tả tiếng Anh: ${m}`;
+    if (r.includes('UPPERCASE_SENTENCE_START')) return 'Chữ cái đầu câu cần viết hoa.';
+    if (c === 'PUNCTUATION') return `Lỗi dấu câu: ${m}`;
+    if (c === 'GRAMMAR') return `Lỗi ngữ pháp: ${m}`;
+    return m || 'Lỗi ngữ pháp/diễn đạt.';
+  }
+
+  async function checkGrammarWithLanguageTool(text) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+    if (typeof fetch !== 'function') return null;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 6000) : null;
+    try {
+      const body = new URLSearchParams({ text, language: 'en-US' });
+      const res = await fetch('https://api.languagetool.org/v2/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const matches = Array.isArray(data?.matches) ? data.matches : [];
+      const relevant = matches.filter(m => {
+        const cat = String(m?.rule?.category?.id || '').toUpperCase();
+        const rid = String(m?.rule?.id || '').toUpperCase();
+        if (cat === 'TYPOGRAPHY' && !rid.includes('PUNCT')) return false;
+        if (rid === 'WHITESPACE_RULE') return false;
+        return true;
+      });
+
+      // Apply replacements from end to start so offsets stay valid
+      const sortedDesc = [...relevant].sort((a, b) => (b.offset || 0) - (a.offset || 0));
+      let corrected = text;
+      const errors = [];
+      let lastAppliedStart = Infinity;
+      sortedDesc.forEach(m => {
+        const off = Number(m.offset);
+        const len = Number(m.length);
+        const rep = Array.isArray(m.replacements) && m.replacements[0]?.value !== undefined ? String(m.replacements[0].value) : '';
+        const wrong = text.slice(off, off + len);
+        errors.unshift({
+          wrong: wrong || '(thiếu)',
+          fix: rep || '(sửa lại)',
+          reason: translateLtMessageVi(m.message || m.shortMessage, m.rule?.id, m.rule?.category?.id),
+          severity: String(m.rule?.category?.id || '').toUpperCase() === 'GRAMMAR' ? 'major' : 'minor'
+        });
+        if (rep && off >= 0 && off + len <= lastAppliedStart) {
+          corrected = corrected.slice(0, off) + rep + corrected.slice(off + len);
+          lastAppliedStart = off;
+        }
+      });
+
+      if (/^[a-z]/.test(corrected)) {
+        corrected = corrected.charAt(0).toUpperCase() + corrected.slice(1);
+      }
+      if (corrected && !/[.!?]$/.test(corrected)) {
+        errors.push({ wrong: '(thiếu dấu câu)', fix: '.', reason: 'Cần kết thúc câu bằng dấu chấm (.), chấm hỏi (?) hoặc chấm than (!).', severity: 'minor' });
+        corrected = `${corrected}.`;
+      }
+
+      return { corrected, errors };
+    } catch (_) {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function buildGrammarVerdict(sentence, wordItem, grammarCheck, source) {
     const item = wordItem || { word: '', example: '' };
     const text = String(sentence || '').trim();
     const words = text.split(/\s+/).filter(Boolean);
     const termUsed = item.word ? checkTermUsed(text, item.word) : false;
-    const hasCap = /^[A-Z]/.test(text);
-    const hasPunct = /[.!?]$/.test(text);
+    const errors = Array.isArray(grammarCheck?.errors) ? grammarCheck.errors : [];
+    const correctedUser = String(grammarCheck?.corrected || text).trim();
 
-    const tips = [];
     if (words.length < 4) {
-      let score = Math.min(25, words.length * 5 + (termUsed ? 8 : 0) + (hasCap ? 2 : 0) + (hasPunct ? 2 : 0));
+      let score = Math.min(25, words.length * 5 + (termUsed ? 6 : 0));
       if (!words.length) score = 0;
-      tips.push('Câu quá ngắn hoặc chưa hoàn chỉnh (cần tối thiểu 4 từ có chủ ngữ và vị ngữ).');
-      if (item.word && !termUsed) tips.push(`Cảnh báo: Bạn chưa dùng từ mục tiêu "${item.word}" trong câu.`);
-      const suggested = item.example || '';
-      return { source: 'local', score, termUsed, cefr: 'A1', tone: 'Quá ngắn', corrected: suggested, tip: tips.join(' ') };
+      const tips = ['Câu quá ngắn (cần tối thiểu 4 từ có chủ ngữ và vị ngữ).'];
+      if (item.word && !termUsed) tips.push(`Chưa dùng từ mục tiêu "${item.word}".`);
+      if (errors.length) tips.push(`Phát hiện ${errors.length} lỗi: ${errors.map(e => e.reason).join(' ')}`);
+      return {
+        source,
+        score,
+        isCorrect: false,
+        termUsed,
+        cefr: 'A1',
+        tone: 'Quá ngắn',
+        errors,
+        corrected: item.example || correctedUser,
+        correctedUser: errors.length ? correctedUser : '',
+        exampleRef: item.example || '',
+        tip: tips.join(' ')
+      };
     }
 
     if (item.word && !termUsed) {
-      const score = Math.min(45, 22 + (words.length >= 6 ? 12 : 6) + (hasCap ? 4 : 0) + (hasPunct ? 4 : 0));
-      tips.push(`Cảnh báo: Bạn chưa dùng từ mục tiêu "${item.word}" trong câu nên điểm bị giới hạn tối đa 45%.`);
-      if (words.length < 6) tips.push('Hãy mở rộng thêm bối cảnh công sở để đạt chuẩn TOEIC 700+.');
-      if (!hasCap) tips.push('Nên viết hoa chữ cái đầu câu.');
-      if (!hasPunct) tips.push('Nên kết thúc câu bằng dấu chấm (.) hoặc dấu hỏi (?).');
-      const suggested = item.example || '';
-      return { source: 'local', score, termUsed: false, cefr: score >= 35 ? 'A2' : 'A1', tone: 'Thiếu từ mục tiêu', corrected: suggested, tip: tips.join(' ') };
+      const penalty = errors.reduce((acc, e) => acc + (e.severity === 'minor' ? 6 : 10), 0);
+      const score = Math.max(10, Math.min(45, (words.length >= 6 ? 40 : 32) - penalty));
+      const tips = [`Chưa dùng từ mục tiêu "${item.word}" (tối đa 45%).`];
+      if (errors.length) tips.push(`Có ${errors.length} lỗi ngữ pháp/chính tả trong câu bạn viết.`);
+      return {
+        source,
+        score,
+        isCorrect: false,
+        termUsed: false,
+        cefr: score >= 35 ? 'A2' : 'A1',
+        tone: 'Thiếu từ mục tiêu',
+        errors,
+        corrected: errors.length ? correctedUser : (item.example || correctedUser),
+        correctedUser: errors.length ? correctedUser : '',
+        exampleRef: item.example || '',
+        tip: tips.join(' ')
+      };
     }
 
-    let score = 40 + (termUsed ? 35 : 0) + (words.length >= 6 ? 15 : 8) + (hasCap ? 5 : 0) + (hasPunct ? 5 : 0);
-    score = Math.min(98, score);
+    const baseScore = words.length >= 6 ? 96 : 84;
+    const penalty = errors.reduce((acc, e) => acc + (e.severity === 'minor' ? 10 : 18), 0);
+    const score = Math.max(15, Math.min(98, baseScore - penalty));
+    const isCorrect = errors.length === 0 && words.length >= 4;
 
-    if (words.length < 6) tips.push('Hãy mở rộng thêm bối cảnh công sở để đạt chuẩn TOEIC 700+.');
-    if (!hasCap) tips.push('Nên viết hoa chữ cái đầu câu.');
-    if (!hasPunct) tips.push('Nên kết thúc câu bằng dấu chấm (.) hoặc dấu hỏi (?).');
-    if (!tips.length) tips.push('Câu có cấu trúc rõ ràng và đã vận dụng đúng từ mục tiêu!');
+    const tips = [];
+    if (errors.length > 0) {
+      tips.push(`Phát hiện ${errors.length} lỗi ngữ pháp/chính tả — xem câu đã sửa bên trên để điều chỉnh lại.`);
+    } else if (words.length < 6) {
+      tips.push('Đúng ngữ pháp và đã dùng từ mục tiêu! Có thể mở rộng thêm bối cảnh công sở.');
+    } else {
+      tips.push('Chuẩn ngữ pháp và vận dụng tốt từ mục tiêu!');
+    }
 
-    const suggested = text ? (hasCap ? text : text.charAt(0).toUpperCase() + text.slice(1)) + (hasPunct ? '' : '.') : (item.example || '');
-    return { source: 'local', score, termUsed, cefr: score >= 85 ? 'B2' : score >= 65 ? 'B1' : 'A2', tone: 'Công sở (TOEIC)', corrected: suggested, tip: tips.join(' ') };
+    return {
+      source,
+      score,
+      isCorrect,
+      termUsed: true,
+      cefr: score >= 88 ? 'B2' : score >= 68 ? 'B1' : 'A2',
+      tone: errors.length ? 'Cần sửa ngữ pháp' : 'Công sở (TOEIC)',
+      errors,
+      corrected: correctedUser,
+      correctedUser: errors.length ? correctedUser : '',
+      exampleRef: item.example || '',
+      tip: tips.join(' ')
+    };
+  }
+
+  function evaluateSentenceLocally(sentence, wordItem) {
+    const localCheck = runLocalGrammarRules(sentence);
+    return buildGrammarVerdict(sentence, wordItem, localCheck, 'local-grammar');
   }
 
   async function evaluateSentenceWithAI(sentence, wordItem) {
     const apiKey = window.ToeicStore?.getState().settings.geminiApiKey?.trim();
-    if (!apiKey) return evaluateSentenceLocally(sentence, wordItem);
-    const prompt = `You are an English TOEIC tutor.
+    if (apiKey) {
+      const prompt = `You are a strict English TOEIC grammar checker.
 Target TOEIC word: "${wordItem.word}" (${wordItem.pos}) - Vietnamese meaning: "${wordItem.meaning}".
 Learner's sentence: "${sentence}"
-Return ONLY valid JSON: {"score":<0-100>,"termUsed":<bool>,"cefr":"<A2|B1|B2|C1>","tone":"<Normal|Formal|Casual>","corrected":"<corrected English>","tip":"<concise Vietnamese feedback>"}`;
-    try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.3 } })
-      });
-      if (!res.ok) throw new Error(`API ${res.status}`);
-      const data = await res.json();
-      const parsed = JSON.parse(data?.candidates?.[0]?.content?.parts?.[0]?.text || '');
-      return Object.assign({ source: 'gemini' }, parsed);
-    } catch (_) {
-      return evaluateSentenceLocally(sentence, wordItem);
+Check ALL grammar, tense, subject-verb agreement, article (a/an/the), preposition, word form, and spelling errors. If there are ANY grammar errors, lower the score accordingly (<=75 for 1 error, <=55 for 2+ errors) and provide the exact grammatically corrected version of the learner's sentence in "corrected".
+Return ONLY valid JSON: {"score":<0-100>,"isCorrect":<bool>,"termUsed":<bool>,"cefr":"<A1|A2|B1|B2|C1>","tone":"<short Vietnamese label>","errors":[{"wrong":"...","fix":"...","reason":"concise Vietnamese explanation"}],"corrected":"<exact corrected English sentence>","tip":"<concise Vietnamese feedback>"}`;
+      try {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.2 } })
+        });
+        if (!res.ok) throw new Error(`API ${res.status}`);
+        const data = await res.json();
+        const parsed = JSON.parse(data?.candidates?.[0]?.content?.parts?.[0]?.text || '');
+        if (parsed && typeof parsed.score === 'number') {
+          return Object.assign({ source: 'gemini', errors: [], exampleRef: wordItem?.example || '' }, parsed);
+        }
+      } catch (_) { /* fall through to LanguageTool */ }
     }
+
+    // Tier 2: Free LanguageTool Public API + local rules second-pass backup
+    const ltResult = await checkGrammarWithLanguageTool(String(sentence || '').trim());
+    if (ltResult) {
+      const secondPass = runLocalGrammarRules(ltResult.corrected);
+      if (secondPass.errors.length) {
+        const mergedErrors = [...ltResult.errors];
+        secondPass.errors.forEach(se => {
+          if (!mergedErrors.some(me => me.wrong.toLowerCase() === se.wrong.toLowerCase() && me.fix.toLowerCase() === se.fix.toLowerCase())) {
+            mergedErrors.push(se);
+          }
+        });
+        return buildGrammarVerdict(sentence, wordItem, { corrected: secondPass.corrected, errors: mergedErrors }, 'languagetool');
+      }
+      return buildGrammarVerdict(sentence, wordItem, ltResult, 'languagetool');
+    }
+
+    return evaluateSentenceLocally(sentence, wordItem);
   }
 
   function buildNaturalReadingSentence(item, topicEn, idx, usedSet) {

@@ -19,6 +19,7 @@ window.ToeicStore = (function () {
       bestDashScore: 0,
       lastStudyDate: null,
       dailyLog: {},     // { 'YYYY-MM-DD': count }
+      masteredLog: {},  // { 'YYYY-MM-DD': [wordId, ...] }
       vocab: {},        // { wordId: { reps, interval, ease, dueAt, status, wrongCount, favorite } }
       trouble: {},      // { wordId: { score, wrongCount, dictErrors, speakFails, srsLapses, quizErrors, streakCorrect, lastAt } }
       customSets: [],   // [{ id, title, titleEn, category, isCustom, isSavedDict?, words: [...] }]
@@ -31,7 +32,8 @@ window.ToeicStore = (function () {
         ttsRate: 1.0,
         ttsAccent: 'en-US',
         geminiApiKey: '',
-        useBrowserPhonemeModel: true
+        useBrowserPhonemeModel: true,
+        dashTimeSec: 6.5
       }
     };
   }
@@ -91,11 +93,23 @@ window.ToeicStore = (function () {
   }
 
   // Strip legacy R&L fields (reading, listening, settings.showTactics) and fill new defaults
+  function sanitizeMasteredLog(raw) {
+    const clean = {};
+    if (!isPlainObject(raw)) return clean;
+    Object.keys(raw).forEach(day => {
+      if (!Array.isArray(raw[day])) return;
+      const uniq = Array.from(new Set(raw[day].filter(id => typeof id === 'string' && id)));
+      if (uniq.length) clean[day] = uniq;
+    });
+    return clean;
+  }
+
   function normalizeState(parsed) {
     const base = defaultState();
     const src = isPlainObject(parsed) ? parsed : {};
     const mergedSettings = Object.assign({}, base.settings, isPlainObject(src.settings) ? src.settings : {});
     delete mergedSettings.showTactics;
+    mergedSettings.dashTimeSec = Math.max(2, Math.min(10, Number(mergedSettings.dashTimeSec) || 6.5));
 
     return {
       dailyGoal: Math.max(5, Math.min(200, Number(src.dailyGoal) || base.dailyGoal)),
@@ -104,6 +118,7 @@ window.ToeicStore = (function () {
       bestDashScore: Math.max(0, Number(src.bestDashScore) || 0),
       lastStudyDate: typeof src.lastStudyDate === 'string' && src.lastStudyDate ? src.lastStudyDate : null,
       dailyLog: isPlainObject(src.dailyLog) ? Object.assign({}, src.dailyLog) : {},
+      masteredLog: sanitizeMasteredLog(src.masteredLog),
       vocab: isPlainObject(src.vocab) ? Object.assign({}, src.vocab) : {},
       trouble: sanitizeTroubleMap(src.trouble),
       customSets: sanitizeCustomSets(src.customSets),
@@ -310,6 +325,21 @@ window.ToeicStore = (function () {
     };
   }
 
+  function syncMasteredToday(wordId, wasMastered, isMasteredNow) {
+    if (!wordId) return;
+    const today = todayStr();
+    if (!isPlainObject(state.masteredLog)) state.masteredLog = {};
+    const list = Array.isArray(state.masteredLog[today]) ? [...state.masteredLog[today]] : [];
+    const idx = list.indexOf(wordId);
+    if (isMasteredNow && !wasMastered) {
+      if (idx === -1) list.push(wordId);
+    } else if (!isMasteredNow && wasMastered) {
+      if (idx !== -1) list.splice(idx, 1);
+    }
+    if (list.length) state.masteredLog[today] = list;
+    else delete state.masteredLog[today];
+  }
+
   // 4-level SM-2 SRS: 'again' | 'hard' | 'good' | 'easy'
   function reviewVocab(wordId, quality, opts = {}) {
     const now = Date.now();
@@ -322,6 +352,7 @@ window.ToeicStore = (function () {
       wrongCount: 0,
       favorite: false
     };
+    const wasMastered = prev.status === 'mastered';
 
     const next = Object.assign({}, prev);
     if (quality === 'again') {
@@ -352,8 +383,13 @@ window.ToeicStore = (function () {
       next.status = 'mastered';
     }
 
+    if (opts && opts.preserveMastered && wasMastered) {
+      next.status = 'mastered';
+    }
+
     next.updatedAt = now;
     state.vocab[wordId] = next;
+    syncMasteredToday(wordId, wasMastered, next.status === 'mastered');
 
     if (!opts || !opts.skipTrouble) {
       if (quality === 'again' || quality === 'hard') {
@@ -383,8 +419,9 @@ window.ToeicStore = (function () {
     const prev = state.vocab[wordId] || {
       reps: 0, interval: 0, ease: 2.5, dueAt: 0, status: 'new', wrongCount: 0, favorite: false
     };
+    const wasMastered = prev.status === 'mastered';
     const next = Object.assign({}, prev);
-    if (next.status === 'mastered') {
+    if (wasMastered) {
       next.status = 'learning';
       next.reps = 1;
       next.interval = 1;
@@ -399,12 +436,13 @@ window.ToeicStore = (function () {
     }
     next.updatedAt = now;
     state.vocab[wordId] = next;
+    syncMasteredToday(wordId, wasMastered, next.status === 'mastered');
     save();
     return next.status === 'mastered';
   }
 
   function recordQuizVocab(wordId, isCorrect, reason = 'quiz') {
-    const next = reviewVocab(wordId, isCorrect ? 'good' : 'again', { skipTrouble: true });
+    const next = reviewVocab(wordId, isCorrect ? 'good' : 'again', { skipTrouble: true, preserveMastered: true });
     if (isCorrect) {
       resolveTroubleStep(wordId, true);
     } else {
@@ -859,6 +897,10 @@ window.ToeicStore = (function () {
     const savedDictCount = savedDictSet && Array.isArray(savedDictSet.words) ? savedDictSet.words.length : 0;
     const today = todayStr();
 
+    const todayMasteredIds = Array.isArray(state.masteredLog?.[today])
+      ? state.masteredLog[today].filter(id => state.vocab[id]?.status === 'mastered')
+      : [];
+
     return {
       totalSets: (window.TOEIC_SETS || []).length,
       customSetCount: (state.customSets || []).length,
@@ -870,7 +912,8 @@ window.ToeicStore = (function () {
       weakCount: troubleCount,
       troubleCount,
       savedDictCount,
-      todayCount: state.dailyLog[today] || 0,
+      todayCount: todayMasteredIds.length,
+      todayActivity: state.dailyLog[today] || 0,
       dailyGoal: state.dailyGoal,
       streak: state.streak,
       xp: state.xp || 0,

@@ -86,6 +86,17 @@ window.ToeicSync = (function () {
       dailyLog[k] = Math.max(Number(locLog[k]) || 0, Number(remLog[k]) || 0);
     });
 
+    const masteredLog = {};
+    const locMLog = isPlainObject(loc.masteredLog) ? loc.masteredLog : {};
+    const remMLog = isPlainObject(rem.masteredLog) ? rem.masteredLog : {};
+    new Set([...Object.keys(locMLog), ...Object.keys(remMLog)]).forEach(k => {
+      const mergedIds = Array.from(new Set([
+        ...(Array.isArray(locMLog[k]) ? locMLog[k] : []),
+        ...(Array.isArray(remMLog[k]) ? remMLog[k] : [])
+      ].filter(id => typeof id === 'string' && id)));
+      if (mergedIds.length) masteredLog[k] = mergedIds;
+    });
+
     const vocab = {};
     const locV = isPlainObject(loc.vocab) ? loc.vocab : {};
     const remV = isPlainObject(rem.vocab) ? rem.vocab : {};
@@ -165,6 +176,7 @@ window.ToeicSync = (function () {
       bestDashScore: Math.max(Number(loc.bestDashScore) || 0, Number(rem.bestDashScore) || 0),
       lastStudyDate: lastDates.length ? lastDates[lastDates.length - 1] : null,
       dailyLog,
+      masteredLog,
       vocab,
       trouble,
       customSets: Array.from(setsMap.values()),

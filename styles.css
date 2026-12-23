@@ -1261,20 +1261,20 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
 .dict-pill[hidden] { display: none !important; }
 .dict-pill {
   position: fixed;
-  right: 16px;
-  bottom: 16px;
+  right: 14px;
+  bottom: 14px;
   z-index: 45;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  min-height: 44px;
-  padding: 0 var(--space-4);
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 12px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-strong);
   background: var(--cta-bg);
   color: var(--cta-text);
   font-family: inherit;
-  font-size: 0.88rem;
+  font-size: 0.82rem;
   font-weight: 700;
   cursor: pointer;
   box-shadow: var(--shadow-sm);
@@ -2753,6 +2753,263 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
 @media (max-width: 900px) {
   .sync-auth-row { grid-template-columns: 1fr; }
   .sync-auth-btns .btn { flex: 1; }
+}
+
+/* ========================================================================
+   3D FLIP FLASHCARD, GRAMMAR ERRORS, DASH SLIDER & COMPACT NO-SCROLL LAYOUT
+   ======================================================================== */
+.set-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-2);
+}
+.set-topbar-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 1.08rem;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.set-topbar-title strong {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+.set-topbar-title span {
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+.mode-bar-grouped {
+  padding: 8px 12px;
+  gap: 6px;
+  margin-bottom: var(--space-3);
+}
+.mode-chip {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 0.82rem;
+}
+
+.flashcard-stage {
+  margin-bottom: var(--space-4);
+}
+.fc-flip-scene {
+  perspective: 1400px;
+  width: 100%;
+}
+.flashcard.fc-flip-card {
+  position: relative;
+  display: grid;
+  padding: 0;
+  min-height: 0;
+  background: transparent;
+  border: none;
+  transform-style: preserve-3d;
+  transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+.flashcard.fc-flip-card.is-flipped {
+  transform: rotateY(180deg);
+}
+.fc-face {
+  grid-area: 1 / 1;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  padding: var(--space-4) var(--space-5);
+  min-height: 230px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-2);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+.flashcard.fc-flip-card:hover .fc-face {
+  border-color: var(--border-strong);
+}
+.fc-face-back {
+  transform: rotateY(180deg);
+}
+.fc-flip-card:not(.is-flipped) .fc-face-back {
+  pointer-events: none;
+}
+.fc-flip-card.is-flipped .fc-face-front {
+  pointer-events: none;
+}
+.fc-word-wrap {
+  padding: var(--space-2) 0;
+}
+.fc-word {
+  font-size: 1.85rem;
+}
+.fc-pos {
+  font-size: 0.95rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.fc-mic-row {
+  margin-top: var(--space-2);
+}
+.fc-enrichment {
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+}
+.fc-hint {
+  margin: var(--space-1) 0 0;
+  font-size: 0.78rem;
+}
+.fc-back-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  text-align: center;
+}
+.fc-examples-list {
+  display: grid;
+  gap: var(--space-2);
+  text-align: left;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+}
+.fc-example-item {
+  display: grid;
+  gap: 2px;
+}
+.fc-example-item + .fc-example-item {
+  padding-top: var(--space-2);
+  border-top: 1px dashed var(--border-default);
+}
+.fc-example-en {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: 0.9rem;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+.fc-example-vi {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+  padding-left: 14px;
+}
+.fc-example-vi.is-loading {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.fc-pager {
+  margin-top: var(--space-3);
+}
+.srs-grid-4 {
+  margin-top: var(--space-3);
+}
+
+/* Grammar itemized error list */
+.grm-error-list {
+  margin: 0 0 var(--space-2);
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 0.86rem;
+}
+.grm-err-reason {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+/* Word Dash slider + simple lane button */
+.dash-slider-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
+  padding: 4px 10px;
+}
+.dash-slider-wrap input[type="range"] {
+  width: 96px;
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+.dash-pad-card.dash-pad-simple {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  padding: var(--space-4);
+  font-family: inherit;
+  color: var(--text-primary);
+}
+
+/* Compact desktop & mobile spacing to minimize scrolling to Next controls */
+.main-content {
+  padding-top: var(--space-4);
+}
+.question-card {
+  padding: var(--space-4);
+}
+.question-meta {
+  margin-bottom: var(--space-2);
+}
+.question-stem {
+  margin-bottom: var(--space-3);
+}
+
+@media (max-width: 768px) {
+  .main-content {
+    padding: var(--space-2) var(--space-3) 5.5rem;
+  }
+  .set-topbar {
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .set-topbar-title {
+    order: 3;
+    flex-basis: 100%;
+    font-size: 0.98rem;
+  }
+  .fc-face {
+    padding: var(--space-3);
+    min-height: 205px;
+  }
+  .fc-word {
+    font-size: 1.5rem;
+  }
+  .fc-pager {
+    margin-top: var(--space-2);
+  }
+  .srs-grid-4 {
+    margin-top: var(--space-2);
+    gap: 6px;
+  }
+  .srs-btn {
+    padding: 8px 6px;
+  }
+  .question-card {
+    padding: var(--space-3);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flashcard.fc-flip-card {
+    transition: none;
+  }
 }
 
 @media (max-width: 480px) {
