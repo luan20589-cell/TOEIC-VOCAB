@@ -873,49 +873,47 @@
   function renderCloudSyncCard() {
     const syncApi = window.ToeicSync;
     const st = syncApi ? syncApi.getStatus() : { available: false, user: null, status: 'offline', lastSyncedAt: 0, lastError: '' };
-    const fmtTime = ts => ts ? new Date(ts).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : 'chưa đồng bộ';
+    const fmtTime = ts => ts ? new Date(ts).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '';
 
     if (st.user) {
+      const badgeCls = st.status === 'error' ? 'badge-danger' : st.status === 'syncing' ? 'badge-primary' : 'badge-success';
+      const badgeTxt = st.status === 'syncing' ? 'Đang đồng bộ...' : st.status === 'error' ? 'Lỗi đồng bộ' : (st.lastSyncedAt ? `Đã đồng bộ · ${fmtTime(st.lastSyncedAt)}` : 'Đã kết nối');
       return `
-        <section class="card sync-card" style="margin-bottom:var(--space-4);">
-          <div class="sync-card-head">
-            <div>
-              <h2 style="margin:0;">Đồng bộ đám mây (Supabase)</h2>
-              <p class="page-subtitle" style="margin:4px 0 0;">Đang đăng nhập: <strong>${esc(st.user.email)}</strong> • Dữ liệu được tách riêng tuyệt đối theo tài khoản của bạn.</p>
+        <section class="card sync-card sync-card-bar">
+          <div class="sync-bar-main">
+            <div class="sync-identity">
+              <span class="sync-dot ${st.status === 'error' ? 'is-error' : st.status === 'syncing' ? 'is-syncing' : 'is-synced'}" aria-hidden="true"></span>
+              <strong class="sync-email">${esc(st.user.email)}</strong>
+              <span class="badge ${badgeCls}">${badgeTxt}</span>
             </div>
-            <span class="badge ${st.status === 'error' ? 'badge-danger' : st.status === 'syncing' ? 'badge-primary' : 'badge-success'}">
-              ${st.status === 'syncing' ? 'Đang đồng bộ...' : st.status === 'error' ? 'Lỗi đồng bộ' : `Đã đồng bộ (${fmtTime(st.lastSyncedAt)})`}
-            </span>
+            <div class="sync-bar-actions">
+              <button class="btn btn-primary btn-sm" type="button" data-action="sync-now" ${st.status === 'syncing' ? 'disabled' : ''}>Đồng bộ</button>
+              <button class="btn btn-ghost btn-sm" type="button" data-action="sync-signout">Đăng xuất</button>
+            </div>
           </div>
           ${st.lastError ? `<div class="audio-status-banner is-warning" style="margin-top:var(--space-2);">${esc(st.lastError)}</div>` : ''}
-          <div class="toolbar" style="margin:var(--space-3) 0 0;">
-            <button class="btn btn-primary btn-sm" type="button" data-action="sync-now" ${st.status === 'syncing' ? 'disabled' : ''}>Đồng bộ ngay</button>
-            <button class="btn btn-secondary btn-sm" type="button" data-action="sync-signout">Đăng xuất</button>
-          </div>
-          <p class="mini-label" style="margin-top:var(--space-2);">Tự động gộp tiến độ giữa laptop &amp; điện thoại khi học. <code>Gemini API Key</code> luôn chỉ giữ riêng trên thiết bị này.</p>
         </section>
       `;
     }
 
     return `
-      <section class="card sync-card" style="margin-bottom:var(--space-4);">
+      <section class="card sync-card">
         <div class="sync-card-head">
           <div>
-            <h2 style="margin:0;">Đồng bộ đám mây (Laptop &amp; Điện thoại)</h2>
-            <p class="page-subtitle" style="margin:4px 0 0;">Không bắt buộc. Ai mở link chia sẻ mà không đăng nhập sẽ có bộ dữ liệu cục bộ riêng biệt — không ảnh hưởng tới bạn.</p>
+            <h2 style="margin:0;">Đồng bộ tài khoản</h2>
+            <p class="page-subtitle" style="margin:2px 0 0;">Đồng bộ máy tính &amp; điện thoại. Không đăng nhập vẫn dùng riêng bình thường.</p>
           </div>
-          <span class="badge badge-neutral">${st.status === 'offline' ? 'Đang ngoại tuyến' : 'Lưu cục bộ'}</span>
+          <span class="badge badge-neutral">${st.status === 'offline' ? 'Ngoại tuyến' : 'Lưu cục bộ'}</span>
         </div>
-        <div class="sync-auth-grid">
-          <input id="sync-email-input" class="input" type="email" autocomplete="email" placeholder="Email của bạn..." aria-label="Email đồng bộ" />
-          <input id="sync-password-input" class="input" type="password" autocomplete="current-password" placeholder="Mật khẩu (tối thiểu 6 ký tự)..." aria-label="Mật khẩu đồng bộ" />
+        <div class="sync-auth-row">
+          <input id="sync-email-input" class="input" type="email" autocomplete="email" placeholder="Email" aria-label="Email đồng bộ" />
+          <input id="sync-password-input" class="input" type="password" autocomplete="current-password" placeholder="Mật khẩu (≥ 6 ký tự)" aria-label="Mật khẩu đồng bộ" />
+          <div class="sync-auth-btns">
+            <button class="btn btn-primary btn-sm" type="button" data-action="sync-signin" ${!st.available ? 'disabled' : ''}>Đăng nhập</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-action="sync-signup" ${!st.available ? 'disabled' : ''}>Đăng ký</button>
+          </div>
         </div>
         ${st.lastError ? `<div class="audio-status-banner is-warning" style="margin-top:var(--space-2);">${esc(st.lastError)}</div>` : ''}
-        <div class="toolbar" style="margin:var(--space-3) 0 0;">
-          <button class="btn btn-primary btn-sm" type="button" data-action="sync-signin" ${!st.available ? 'disabled' : ''}>Đăng nhập &amp; Đồng bộ</button>
-          <button class="btn btn-secondary btn-sm" type="button" data-action="sync-signup" ${!st.available ? 'disabled' : ''}>Tạo tài khoản mới</button>
-        </div>
-        <p class="mini-label" style="margin-top:var(--space-2);">Bảo vệ bằng Supabase Auth + Row Level Security (RLS). Có thể bật thêm đăng nhập Google sau trong Supabase Dashboard.</p>
       </section>
     `;
   }
@@ -1150,13 +1148,13 @@
     viewRoot.innerHTML = `
       <section class="hero-banner">
         <div style="flex: 1 1 420px; min-width: 0;">
-          <span class="hero-kicker">TOEIC VOCAB • 44 Chủ đề chuẩn &amp; Từ điển Anh-Việt</span>
-          <h1 class="hero-title">Học sâu từ vựng TOEIC. Nghe chuẩn &amp; nhớ lâu.</h1>
-          <p class="page-subtitle">Trọn bộ <strong>${sets.length} chủ đề (${stats.totalVocab.toLocaleString('vi-VN')} mục từ)</strong> đã chuẩn hóa IPA &amp; nghĩa Việt — tích hợp Ngữ cảnh Cloze/Collocation, Match, Dictation, Speaking IPA, SRS miễn phí và Từ điển tiếng Anh đầy đủ.</p>
+          <span class="hero-kicker">TOEIC VOCAB</span>
+          <h1 class="hero-title">Học từ vựng TOEIC nhanh &amp; nhớ lâu.</h1>
+          <p class="page-subtitle">${sets.length} chủ đề • ${stats.totalVocab.toLocaleString('vi-VN')} từ vựng • IPA US/UK &amp; Từ điển Anh-Việt</p>
           <div class="hero-stats-inline">
             <span>Đã thuộc: <strong>${stats.mastered}/${stats.totalVocab}</strong></span>
-            <span>Chuỗi học: <strong>${stats.streak} ngày</strong></span>
-            <span>Kỷ lục Word Dash: <strong>${stats.bestDashScore}</strong></span>
+            <span>Chuỗi: <strong>${stats.streak} ngày</strong></span>
+            <span>Word Dash: <strong>${stats.bestDashScore}</strong></span>
           </div>
         </div>
         <div class="hero-actions">
@@ -1178,8 +1176,8 @@
               ${SVG.target}
             </div>
             <h3 class="focus-card-title">Từ hay sai</h3>
-            <p class="focus-card-desc">Ôn cấp tốc 5–10 thẻ từ bạn hay gõ nhầm, quên SRS hoặc phát âm chưa chuẩn.</p>
-            <span class="focus-card-cta">Ôn cấp tốc →</span>
+            <p class="focus-card-desc">Ôn nhanh các từ hay gõ nhầm, quên SRS hoặc phát âm yếu.</p>
+            <span class="focus-card-cta">Ôn nhanh →</span>
           </button>
 
           <button class="focus-card" type="button" data-action="go-view" data-target="pairs">
@@ -3956,8 +3954,8 @@
     viewRoot.innerHTML = `
       <header class="page-header">
         <div>
-          <h1>Cài đặt &amp; Gia sư AI (Tùy chọn)</h1>
-          <p class="page-subtitle">Toàn bộ tính năng học từ vựng và từ điển chạy miễn phí 100% không cần đăng nhập hay nạp tiền.</p>
+          <h1>Cài đặt</h1>
+          <p class="page-subtitle">Đồng bộ, giọng đọc và dữ liệu học tập.</p>
         </div>
       </header>
 
@@ -3965,66 +3963,65 @@
 
       <div class="grid-2">
         <section class="card">
-          <h2>Giao diện &amp; Giọng đọc</h2>
+          <h2>Học tập &amp; Giọng đọc</h2>
           <div style="display:grid; gap:var(--space-3);">
-            <label>Mục tiêu lượt học mỗi ngày
+            <label>Mục tiêu / ngày
               <input id="daily-goal-input" class="input" type="number" min="5" max="200" step="5" value="${state.dailyGoal}" style="width:100%; margin-top:6px;" />
             </label>
-            <label>Giọng đọc tiếng Anh (TTS &amp; Mic)
+            <label>Giọng đọc
               <select id="accent-select" class="select" style="width:100%; margin-top:6px;">
-                <option value="en-US" ${s.ttsAccent === 'en-US' ? 'selected' : ''}>Anh - Mỹ (en-US)</option>
-                <option value="en-GB" ${s.ttsAccent === 'en-GB' ? 'selected' : ''}>Anh - Anh (en-GB)</option>
+                <option value="en-US" ${s.ttsAccent === 'en-US' ? 'selected' : ''}>Anh - Mỹ (US)</option>
+                <option value="en-GB" ${s.ttsAccent === 'en-GB' ? 'selected' : ''}>Anh - Anh (UK)</option>
               </select>
             </label>
-            <label>Tốc độ đọc mặc định
+            <label>Tốc độ
               <select id="rate-select" class="select" style="width:100%; margin-top:6px;">
                 <option value="0.85" ${s.ttsRate === 0.85 ? 'selected' : ''}>0.85x (Chậm)</option>
                 <option value="1" ${s.ttsRate === 1 ? 'selected' : ''}>1.0x (Chuẩn)</option>
                 <option value="1.15" ${s.ttsRate === 1.15 ? 'selected' : ''}>1.15x (Nhanh)</option>
               </select>
             </label>
-            <div style="display:flex; gap:var(--space-2); margin-top:var(--space-2); flex-wrap:wrap;">
-              <button class="btn btn-primary btn-sm" type="button" data-action="save-goal">Lưu mục tiêu</button>
-              <button class="btn btn-secondary btn-sm" type="button" data-action="toggle-theme">Đổi giao diện Sáng / Tối</button>
+            <div style="display:flex; gap:var(--space-2); margin-top:var(--space-1); flex-wrap:wrap;">
+              <button class="btn btn-primary btn-sm" type="button" data-action="save-goal">Lưu</button>
+              <button class="btn btn-secondary btn-sm" type="button" data-action="toggle-theme">Sáng / Tối</button>
             </div>
           </div>
         </section>
 
         <section class="card">
-          <h2>AI Chấm Âm Vị IPA &amp; Gemini (Miễn phí / Tùy chọn)</h2>
+          <h2>Chấm phát âm AI</h2>
           <label class="settings-toggle-row" style="margin-bottom:var(--space-3);">
             <input id="use-browser-phoneme-toggle" type="checkbox" ${s.useBrowserPhonemeModel !== false ? 'checked' : ''} />
             <div>
-              <strong>Dùng mô hình âm vị AI trên trình duyệt (ONNX qua CDN)</strong>
-              <div class="mini-label">Không cần API key. Tải 1 lần qua localhost/HTTPS, tự động hạ cấp về bộ chấm IPA cục bộ khi ngoại tuyến hoặc mở từ <code>file://</code>.</div>
+              <strong>ONNX trên trình duyệt</strong>
+              <div class="mini-label">Miễn phí, tự dùng IPA cục bộ khi ngoại tuyến.</div>
             </div>
           </label>
           ${renderAiEngineSlot()}
-          <p class="page-subtitle" style="margin-bottom:var(--space-3);">
-            Tùy chọn nâng cao: dán miễn phí <strong>Gemini API Key</strong> cá nhân (Google AI Studio) để AI nghe trực tiếp file ghi âm và chấm Grammar chuyên sâu. Key chỉ lưu cục bộ trên trình duyệt.
-          </p>
-          <input id="gemini-key-input" class="input" type="password" aria-label="Gemini API Key" placeholder="Dán Gemini API Key (tùy chọn)..." value="${esc(s.geminiApiKey || '')}" style="width:100%; margin-bottom:var(--space-3);" />
+          <label style="display:block; margin-top:var(--space-3);">Gemini API Key <span class="mini-label">(tùy chọn · chỉ lưu trên máy này)</span>
+            <input id="gemini-key-input" class="input" type="password" aria-label="Gemini API Key" placeholder="Dán key..." value="${esc(s.geminiApiKey || '')}" style="width:100%; margin:6px 0 var(--space-2);" />
+          </label>
           <div style="display:flex; gap:var(--space-2); flex-wrap:wrap;">
-            <button class="btn btn-primary btn-sm" type="button" data-action="save-ai-key">Lưu API Key</button>
-            <button class="btn btn-secondary btn-sm" type="button" data-action="clear-ai-key">Xóa Key</button>
+            <button class="btn btn-primary btn-sm" type="button" data-action="save-ai-key">Lưu</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-action="clear-ai-key">Xóa</button>
           </div>
         </section>
       </div>
 
       <section class="card" style="margin-top:var(--space-4);">
-        <h2>Sao lưu &amp; Bộ nhớ đệm Từ điển</h2>
-        <p class="page-subtitle" style="margin-bottom:var(--space-2);">
-          Cache audio từ điển: <strong>${audioCacheStats.count} từ</strong> (${audioCacheStats.verifiedHumanCount} bản thu người thật đã xác minh).
-        </p>
-        <p class="page-subtitle" style="margin-bottom:var(--space-4);">
-          Cache từ điển Anh-Việt ngoại tuyến: <strong>${dictCacheStats.count} mục từ</strong> (${Math.round((dictCacheStats.bytes || 0) / 1024)} KB).
-        </p>
-        <div class="toolbar" style="margin-bottom:0;">
-          <button class="btn btn-secondary btn-sm" type="button" data-action="export-data">Xuất file sao lưu (.json)</button>
-          <label class="btn btn-secondary btn-sm" for="import-file-input" tabindex="0" role="button" data-action="trigger-import-file" style="cursor:pointer;">Nhập file sao lưu</label>
+        <div class="settings-data-head">
+          <h2 style="margin:0;">Dữ liệu &amp; Bộ nhớ</h2>
+          <div class="settings-meta-row">
+            <span class="badge badge-neutral">Audio: ${audioCacheStats.count} từ (${audioCacheStats.verifiedHumanCount} giọng thật)</span>
+            <span class="badge badge-neutral">Từ điển: ${dictCacheStats.count} từ (${Math.round((dictCacheStats.bytes || 0) / 1024)} KB)</span>
+          </div>
+        </div>
+        <div class="toolbar" style="margin:var(--space-3) 0 0;">
+          <button class="btn btn-secondary btn-sm" type="button" data-action="export-data">Xuất JSON</button>
+          <label class="btn btn-secondary btn-sm" for="import-file-input" tabindex="0" role="button" data-action="trigger-import-file" style="cursor:pointer;">Nhập JSON</label>
           <input id="import-file-input" type="file" accept="application/json" hidden />
-          <button class="btn btn-secondary btn-sm" type="button" data-action="clear-dict-cache">Xóa cache từ điển</button>
-          <button class="btn btn-danger btn-sm" type="button" data-action="reset-data">Đặt lại toàn bộ tiến độ</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-action="clear-dict-cache">Xóa cache</button>
+          <button class="btn btn-danger btn-sm" type="button" data-action="reset-data">Đặt lại tiến độ</button>
         </div>
       </section>
     `;
