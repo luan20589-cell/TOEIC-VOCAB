@@ -901,18 +901,18 @@
         <div class="sync-card-head">
           <div>
             <h2 style="margin:0;">Đồng bộ tài khoản</h2>
-            <p class="page-subtitle" style="margin:2px 0 0;">Đồng bộ máy tính &amp; điện thoại. Không đăng nhập vẫn dùng riêng bình thường.</p>
+            <p class="page-subtitle" style="margin:2px 0 0;">Đăng nhập để đồng bộ các thiết bị của bạn.</p>
           </div>
           <span class="badge badge-neutral">${st.status === 'offline' ? 'Ngoại tuyến' : 'Lưu cục bộ'}</span>
         </div>
-        <div class="sync-auth-row">
+        <form id="sync-auth-form" class="sync-auth-row">
           <input id="sync-email-input" class="input" type="email" autocomplete="email" placeholder="Email" aria-label="Email đồng bộ" />
           <input id="sync-password-input" class="input" type="password" autocomplete="current-password" placeholder="Mật khẩu (≥ 6 ký tự)" aria-label="Mật khẩu đồng bộ" />
           <div class="sync-auth-btns">
-            <button class="btn btn-primary btn-sm" type="button" data-action="sync-signin" ${!st.available ? 'disabled' : ''}>Đăng nhập</button>
+            <button class="btn btn-primary btn-sm" type="submit" ${!st.available ? 'disabled' : ''}>Đăng nhập</button>
             <button class="btn btn-secondary btn-sm" type="button" data-action="sync-signup" ${!st.available ? 'disabled' : ''}>Đăng ký</button>
           </div>
-        </div>
+        </form>
         ${st.lastError ? `<div class="audio-status-banner is-warning" style="margin-top:var(--space-2);">${esc(st.lastError)}</div>` : ''}
       </section>
     `;
@@ -927,8 +927,15 @@
     return copy;
   }
 
+  function flushDashScoreIfActive() {
+    if (ui.view === 'set' && ui.setMode === 'dash' && ui.dashStarted && !ui.dashOver && ui.dashScore > 0) {
+      Store.recordDashScore(ui.dashScore);
+    }
+  }
+
   function navigate(view) {
     if (dictDrawer && !dictDrawer.hidden) setDictOpen(false);
+    flushDashScoreIfActive();
     stopAllAudio();
     clearAudioStatus();
     stopAnyActiveMic();
@@ -950,6 +957,7 @@
   function openSet(setId, mode = 'overview') {
     const setObj = Store.getSetById(setId);
     if (!setObj) return;
+    flushDashScoreIfActive();
     stopAllAudio();
     clearAudioStatus();
     stopAnyActiveMic();
@@ -1176,7 +1184,7 @@
               ${SVG.target}
             </div>
             <h3 class="focus-card-title">Từ hay sai</h3>
-            <p class="focus-card-desc">Ôn nhanh các từ hay gõ nhầm, quên SRS hoặc phát âm yếu.</p>
+            <p class="focus-card-desc">Ôn nhanh từ hay nhầm.</p>
             <span class="focus-card-cta">Ôn nhanh →</span>
           </button>
 
@@ -1186,18 +1194,18 @@
               ${SVG.scale}
             </div>
             <h3 class="focus-card-title">Cặp dễ nhầm &amp; Paraphrase</h3>
-            <p class="focus-card-desc">Phân biệt bẫy từ vựng kinh điển (affect/effect) và đồng nghĩa Part 3–7.</p>
-            <span class="focus-card-cta">So sánh &amp; Phản xạ →</span>
+            <p class="focus-card-desc">Bẫy từ vựng &amp; đồng nghĩa TOEIC.</p>
+            <span class="focus-card-cta">Luyện ngay →</span>
           </button>
 
           <button class="focus-card" type="button" data-action="go-view" data-target="speaking-studio">
             <div class="focus-card-top">
-              <span class="badge badge-primary">ONNX Phoneme AI</span>
+              <span class="badge badge-primary">Chấm IPA</span>
               ${SVG.mic}
             </div>
             <h3 class="focus-card-title">Luyện nói &amp; Soi IPA</h3>
-            <p class="focus-card-desc">Nhập từ, cụm từ hoặc câu bất kỳ để soi từng âm vị IPA và chấm phát âm ONNX.</p>
-            <span class="focus-card-cta">Mở Phòng Luyện Nói →</span>
+            <p class="focus-card-desc">Chấm phát âm bằng micro.</p>
+            <span class="focus-card-cta">Luyện nói →</span>
           </button>
         </div>
       </section>
@@ -1298,6 +1306,7 @@
         <div class="progress-fill ${prog.pct >= 80 ? 'success' : ''}" style="width:${prog.pct}%"></div>
       </div>
 
+      ${setObj.words.length ? `
       <section class="mode-bar-grouped" aria-label="Chọn chế độ luyện tập">
         <div class="mode-group">
           <span class="mode-group-label">Cốt lõi</span>
@@ -1321,6 +1330,7 @@
           </div>
         </div>
       </section>
+      ` : ''}
 
       ${stageHtml}
     `;
@@ -1377,8 +1387,8 @@
         ${renderAiEngineSlot()}
         ${isSrsMode ? `
           <div class="srs-mode-banner" role="note">
-            <span class="badge badge-primary">Chế độ SRS 4 mức</span>
-            <span>Thẻ ${ui.fcIndex + 1}/${ui.fcWords.length} — Lật thẻ để tự chấm <strong>Again / Hard / Good / Easy</strong> (phím 1–4)</span>
+            <span class="badge badge-primary">SRS · ${ui.fcIndex + 1}/${ui.fcWords.length}</span>
+            <span>Space lật · Phím 1–4 tự chấm</span>
           </div>
         ` : ''}
         <div class="flashcard" data-action="fc-flip" tabindex="0" role="button" aria-label="Nhấp hoặc nhấn Space để lật thẻ">
@@ -1391,7 +1401,7 @@
               <button class="btn ${isMastered ? 'btn-accent' : 'btn-secondary'} btn-sm btn-compact" type="button" data-action="toggle-mastered" data-id="${card.id}" aria-pressed="${isMastered}" title="${isMastered ? 'Bỏ đánh dấu đã thuộc' : 'Đánh dấu đã thuộc từ này'}">
                 ${isMastered ? '✓ Đã thuộc' : '<span class="lbl-long">Đánh dấu đã thuộc</span><span class="lbl-short">Đã thuộc?</span>'}
               </button>
-              <button class="btn btn-ghost btn-icon" type="button" data-action="toggle-fav" data-id="${card.id}" aria-label="${isFav ? 'Bỏ sao' : 'Gắn sao'}" style="color:${isFav ? 'var(--accent-warm)' : 'var(--text-muted)'};">${SVG.star(isFav)}</button>
+              <button class="btn btn-ghost btn-icon" type="button" data-action="toggle-fav" data-id="${card.id}" aria-pressed="${isFav}" aria-label="${isFav ? 'Bỏ sao' : 'Gắn sao'}" style="color:${isFav ? 'var(--accent-warm)' : 'var(--text-muted)'};">${SVG.star(isFav)}</button>
             </div>
           </div>
 
@@ -1406,7 +1416,7 @@
                 </button>
               ` : `
                 <button class="mic-btn" type="button" data-action="fc-mic" data-word="${esc(card.word)}" data-id="${esc(card.id)}" ${!micSupported || ui.fcGrading ? 'disabled' : ''}>
-                  ${SVG.mic} ${ui.fcGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Bật Mic & Chấm ONNX'}
+                  ${SVG.mic} ${ui.fcGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Đọc & chấm'}
                 </button>
               `}
             </div>
@@ -1454,7 +1464,7 @@
                 </div>
               ` : ''}
             </div>
-          ` : `<p class="fc-hint">Nhấp thẻ hoặc nhấn <strong>Space</strong> để lật xem nghĩa • Phím <strong>← / →</strong> chuyển thẻ</p>`}
+          ` : `<p class="fc-hint">${isSrsMode ? 'Space để lật • 1–4 chấm' : 'Space để lật • ← / → chuyển thẻ'}</p>`}
         </div>
 
         ${renderAudioStatusSlot()}
@@ -1572,7 +1582,7 @@
                     <button class="btn btn-secondary btn-sm list-mic-btn" type="button" data-action="list-mic" data-id="${esc(w.id)}" data-word="${esc(w.word)}" ${!micSupported || ui.listMicRecording || ui.listMicGrading ? 'disabled' : ''} aria-label="Luyện đọc và chấm ONNX từ ${esc(w.word)}" title="Luyện đọc & Chấm ONNX">${SVG.mic} <span>Đọc</span></button>
                   `}
                   <button class="btn ${isMastered ? 'btn-accent' : 'btn-ghost'} btn-sm btn-compact vocab-check-btn" type="button" data-action="toggle-mastered" data-id="${w.id}" aria-pressed="${isMastered}" aria-label="${isMastered ? 'Bỏ đánh dấu đã thuộc' : 'Đánh dấu đã thuộc'} ${esc(w.word)}" title="${isMastered ? 'Bỏ đánh dấu đã thuộc' : 'Đánh dấu đã thuộc'}">${isMastered ? '✓ Thuộc' : '✓'}</button>
-                  <button class="btn btn-ghost btn-icon" type="button" data-action="toggle-fav" data-id="${w.id}" aria-label="${fav ? 'Bỏ sao' : 'Gắn sao'}" style="color:${fav ? 'var(--accent-warm)' : 'var(--text-muted)'};">${SVG.star(fav)}</button>
+                  <button class="btn btn-ghost btn-icon" type="button" data-action="toggle-fav" data-id="${w.id}" aria-pressed="${fav}" aria-label="${fav ? 'Bỏ sao' : 'Gắn sao'}" style="color:${fav ? 'var(--accent-warm)' : 'var(--text-muted)'};">${SVG.star(fav)}</button>
                   ${setObj.isSavedDict ? `<button class="btn btn-ghost btn-sm" type="button" data-action="remove-saved-dict-word" data-word="${esc(w.word)}" aria-label="Xóa ${esc(w.word)} khỏi bộ đã lưu">Xóa</button>` : ''}
                 </div>
               </article>
@@ -1588,7 +1598,7 @@
     return `
       <section style="margin-top: var(--space-5);">
         <div class="toolbar" style="justify-content:space-between; gap: var(--space-2);">
-          <input id="list-search-input" class="input" type="search" placeholder="Tìm nhanh từ trong chủ đề (${setObj.words.length} từ)..." value="${esc(ui.listSearch)}" aria-label="Tìm nhanh từ trong chủ đề" style="flex: 1 1 220px;" />
+          <input id="list-search-input" class="input" type="search" placeholder="Tìm từ trong chủ đề..." value="${esc(ui.listSearch)}" aria-label="Tìm nhanh từ trong chủ đề" style="flex: 1 1 220px;" />
           <select id="list-sort-select" class="select" aria-label="Sắp xếp danh sách từ">
             <option value="original" ${ui.listSort === 'original' ? 'selected' : ''}>Thứ tự gốc</option>
             <option value="starred" ${ui.listSort === 'starred' ? 'selected' : ''}>Ưu tiên gắn sao</option>
@@ -1733,8 +1743,8 @@
           <span class="badge badge-neutral">Đúng: ${ui.ctxScore}</span>
         </div>
 
-        <p class="question-stem">${esc(q.stem)}</p>
-        ${q.meaningVi || q.meaning ? `<p class="page-subtitle" style="margin-bottom:var(--space-4);">Gợi ý: <strong>${esc(q.meaningVi || q.meaning)}</strong>${q.pos ? ` (${esc(q.pos)})` : ''}</p>` : ''}
+        <div class="question-stem" style="margin-bottom:var(--space-2);">${esc(q.stem)}</div>
+        ${(ui.ctxTab === 'cloze' && q.pos) ? `<p class="page-subtitle" style="margin-bottom:var(--space-3);">Từ loại: <strong>(${esc(q.pos)})</strong></p>` : ((ui.ctxTab !== 'cloze' && (q.meaningVi || q.meaning)) ? `<p class="page-subtitle" style="margin-bottom:var(--space-3);">Gợi ý: <strong>${esc(q.meaningVi || q.meaning)}</strong>${q.pos ? ` (${esc(q.pos)})` : ''}</p>` : '')}
 
         ${isClozeTyping ? `
           <form id="ctx-typing-form" class="toolbar" style="margin-bottom:0;">
@@ -2386,7 +2396,7 @@
         })}
 
         <div style="display:flex; justify-content:flex-end; margin-top:var(--space-4);">
-          <button class="btn btn-primary" type="button" data-action="spk-next">Từ tiếp theo →</button>
+          <button class="btn btn-primary" type="button" data-action="spk-next">${isWordStage ? 'Từ tiếp theo →' : 'Câu tiếp theo →'}</button>
         </div>
       </div>
     `;
@@ -2444,8 +2454,8 @@
     viewRoot.innerHTML = `
       <header class="page-header">
         <div>
-          <h1>Phòng Luyện Nói &amp; Soi Phiên Âm IPA</h1>
-          <p class="page-subtitle">Phát âm bằng <strong>giọng bản ngữ từ điển chính thống (US/UK)</strong>, soi từng âm vị IPA và chấm điểm chi tiết cho mọi từ, cụm từ hoặc câu bất kỳ.</p>
+          <h1>Luyện nói &amp; Soi IPA</h1>
+          <p class="page-subtitle">Tra IPA US/UK &amp; chấm phát âm cho mọi từ hoặc câu.</p>
         </div>
         <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
           <select id="accent-select" class="select" aria-label="Chọn giọng Anh-Mỹ hoặc Anh-Anh">
@@ -2458,7 +2468,7 @@
 
       <section class="card">
         ${renderAiEngineSlot()}
-        <h2>Nhập 1 từ, 1 cụm từ hoặc 1 câu tiếng Anh bất kỳ để luyện đọc</h2>
+        <h2>Tập đọc tự do</h2>
         <div class="pill-row">
           ${presets.map(p => `<button class="filter-pill" type="button" data-action="custom-spk-preset" data-text="${esc(p.text)}">${esc(p.label)}</button>`).join('')}
         </div>
@@ -2603,7 +2613,7 @@
             <button class="btn btn-danger btn-sm" type="button" data-action="stop-mic-now">${SVG.stop} Dừng &amp; Chấm ngay</button>
           ` : `
             <button class="btn btn-secondary btn-sm" type="button" data-action="grm-mic" ${!micSupported || grmAnyBusy ? 'disabled' : ''}>
-              ${SVG.mic} ${ui.grmMicGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Nhập & Chấm phát âm (ONNX)'}
+              ${SVG.mic} ${ui.grmMicGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Đọc câu qua Mic'}
             </button>
           `}
           <div style="display:flex; gap:var(--space-2); flex-wrap:wrap;">
@@ -2639,7 +2649,7 @@
                   <button class="btn btn-danger btn-sm" type="button" data-action="stop-mic-now">${SVG.stop} Dừng &amp; Chấm ngay</button>
                 ` : `
                   <button class="btn btn-secondary btn-sm" type="button" data-action="grm-corrected-mic" ${!micSupported || grmAnyBusy ? 'disabled' : ''}>
-                    ${SVG.mic} ${ui.grmCorrectedGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Luyện đọc câu chuẩn (ONNX)'}
+                    ${SVG.mic} ${ui.grmCorrectedGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Đọc câu mẫu'}
                   </button>
                 `}
               </div>
@@ -2687,7 +2697,7 @@
         <div class="audio-bar">
           <button class="btn btn-primary btn-sm" type="button" data-action="speak-word" data-text="${esc(fullText)}">${SVG.play} Nghe cả bài đọc</button>
           <button class="btn btn-secondary btn-sm" type="button" data-action="stop-audio">${SVG.stop} Dừng</button>
-          <span class="audio-status">Chạm vào thẻ từ bên dưới để nghe và tra nghĩa nhanh</span>
+          <span class="audio-status">Chạm vào thẻ từ để nghe mẫu</span>
         </div>
         ${renderAudioStatusSlot()}
 
@@ -2697,8 +2707,8 @@
 
         <div class="pill-row" aria-label="Từ vựng xuất hiện trong bài">
           ${r.glossary.map(g => `
-            <button class="filter-pill" type="button" data-action="speak-word" data-text="${esc(g.word)}" data-pos="${esc(g.pos)}" data-ipa="${esc(g.ipa)}" title="${esc(g.meaning)}">
-              <strong>${esc(g.word)}</strong>: ${esc(g.meaning)}
+            <button class="filter-pill" type="button" data-action="speak-word" data-text="${esc(g.word)}" data-pos="${esc(g.pos)}" data-ipa="${esc(g.ipa)}" title="Nghe phát âm ${esc(g.word)}">
+              <strong>${esc(g.word)}</strong>
             </button>
           `).join('')}
         </div>
@@ -3069,6 +3079,9 @@
     if (!query) {
       ui.fullDictResult = null;
       ui.fullDictLoading = false;
+      showToast('Hãy nhập từ cần tra.');
+      const inp = document.getElementById('full-dict-input');
+      if (inp) inp.focus();
       if (ui.view === 'dictionary') render();
       return;
     }
@@ -3280,8 +3293,8 @@
               </ol>
               ${((m.synonyms && m.synonyms.length) || (m.antonyms && m.antonyms.length)) ? `
                 <div class="dict-rel-row">
-                  ${m.synonyms?.length ? `<span class="mini-label">Synonyms:</span>${m.synonyms.map(syn => `<button class="fc-family-chip" type="button" data-action="lookup-in-dict" data-query="${esc(syn)}">${esc(syn)}</button>`).join('')}` : ''}
-                  ${m.antonyms?.length ? `<span class="mini-label">Antonyms:</span>${m.antonyms.map(ant => `<button class="fc-family-chip" type="button" data-action="lookup-in-dict" data-query="${esc(ant)}">${esc(ant)}</button>`).join('')}` : ''}
+                  ${m.synonyms?.length ? `<span class="mini-label">Đồng nghĩa:</span>${m.synonyms.map(syn => `<button class="fc-family-chip" type="button" data-action="lookup-in-dict" data-query="${esc(syn)}">${esc(syn)}</button>`).join('')}` : ''}
+                  ${m.antonyms?.length ? `<span class="mini-label">Trái nghĩa:</span>${m.antonyms.map(ant => `<button class="fc-family-chip" type="button" data-action="lookup-in-dict" data-query="${esc(ant)}">${esc(ant)}</button>`).join('')}` : ''}
                 </div>
               ` : ''}
             </section>
@@ -3363,7 +3376,7 @@
         <header class="page-header">
           <div>
             <h1>Từ điển Anh-Việt &amp; TOEIC Đầy Đủ</h1>
-            <p class="page-subtitle">Tra mọi từ tiếng Anh (ngoài và trong 44 chủ đề), tự động lưu cache để học ngoại tuyến.</p>
+            <p class="page-subtitle">Tra Anh–Việt, tự lưu để dùng ngoại tuyến.</p>
           </div>
         </header>
 
@@ -3616,7 +3629,7 @@
       <header class="page-header">
         <div>
           <h1>Ôn cấp tốc: Từ hay sai &amp; hay quên</h1>
-          <p class="page-subtitle">Tự động tổng hợp từ các lỗi SRS (${troubleStats.srsLapses}), Trắc nghiệm/Match (${troubleStats.quizErrors}), Dictation (${troubleStats.dictErrors}) và Speaking (${troubleStats.speakFails}).</p>
+          <p class="page-subtitle">SRS: ${troubleStats.srsLapses} • Quiz/Match: ${troubleStats.quizErrors} • Chính tả: ${troubleStats.dictErrors} • Nói: ${troubleStats.speakFails}</p>
         </div>
         <span class="badge badge-danger">${troubleStats.total} từ đang theo dõi</span>
       </header>
@@ -3836,7 +3849,7 @@
       <header class="page-header">
         <div>
           <h1>Cặp từ dễ nhầm &amp; Paraphrase TOEIC</h1>
-          <p class="page-subtitle">Nắm vững các bẫy từ loại/nghĩa kinh điển và cụm đồng nghĩa thường xuyên xuất hiện trong bài thi TOEIC.</p>
+          <p class="page-subtitle">Cặp từ dễ nhầm &amp; đồng nghĩa hay gặp trong TOEIC.</p>
         </div>
         <div class="tabs" style="margin-bottom:0;" role="tablist">
           <button class="tab-btn" type="button" role="tab" aria-selected="${ui.pairsTab === 'compare'}" data-action="pairs-tab" data-tab="compare">Thẻ so sánh</button>
@@ -3862,7 +3875,7 @@
       <header class="page-header">
         <div>
           <h1>Bộ từ của tôi</h1>
-          <p class="page-subtitle">Ôn tập từ gắn sao, hàng đợi từ hay sai, từ đã lưu từ Từ điển hoặc tự tạo bộ từ cá nhân.</p>
+          <p class="page-subtitle">Từ gắn sao, từ đã lưu và bộ từ cá nhân.</p>
         </div>
         <button class="btn btn-primary btn-sm" type="button" data-action="go-view" data-target="trouble">${SVG.target} Ôn cấp tốc Từ hay sai (${stats.troubleCount})</button>
       </header>
@@ -3901,7 +3914,7 @@
 
       <section class="card">
         <h2>Tạo bộ từ mới nhanh (Paste từ ghi chú)</h2>
-        <p class="page-subtitle" style="margin-bottom:var(--space-4);">Mỗi dòng 1 từ theo dạng <code>Từ tiếng Anh | Nghĩa tiếng Việt</code> hoặc <code>Từ | /phiên âm/ | Nghĩa</code>.</p>
+        <p class="page-subtitle" style="margin-bottom:var(--space-3);">Mỗi dòng: <code>từ | nghĩa</code> hoặc <code>từ | /IPA/ | nghĩa</code></p>
         <form id="create-set-form" style="display:grid; gap:var(--space-3);">
           <input id="new-set-title" class="input" type="text" placeholder="Tên bộ từ (VD: Từ vựng Part 7 đề ETS)" aria-label="Tên bộ từ mới" required />
           <textarea id="new-set-lines" class="textarea" aria-label="Danh sách từ vựng" placeholder="Stipulate | /ˈstɪp.jə.leɪt/ | Quy định rõ trong hợp đồng&#10;Expedite | /ˈek.spə.daɪt/ | Đẩy nhanh tiến độ&#10;Discrepancy | /dɪˈskrep.ən.si/ | Sự chênh lệch số liệu" required></textarea>
@@ -3933,9 +3946,9 @@
       <header class="page-header">
         <div>
           <h1>Ôn tập ngắt quãng (Spaced Repetition)</h1>
-          <p class="page-subtitle">Thuật toán SM-2 4 mức (Again / Hard / Good / Easy) mở khóa 100% miễn phí cho toàn bộ 2.100+ từ TOEIC và từ đã lưu.</p>
+          <p class="page-subtitle">Lặp lại ngắt quãng 4 mức (Again / Hard / Good / Easy).</p>
         </div>
-        <span class="badge badge-primary">${stats.dueCount} thẻ đến hạn ôn</span>
+        <span class="badge badge-primary">${stats.dueCount > 0 ? `${stats.dueCount} thẻ đến hạn` : `Học trước ${ui.fcWords.length} từ mới`}</span>
       </header>
 
       ${renderInlineFlashcard(null, true)}
@@ -4134,7 +4147,7 @@
           </div>
         </div>
       `;
-    }).join('') : (!onlinePreviewHtml ? `<p class="mini-label" style="text-align:center;">Chưa có kết quả cục bộ. Nhấn Enter hoặc bấm tra nhanh bên trên để lấy nghĩa tiếng Việt &amp; IPA US/UK.</p>` : '');
+    }).join('') : (!onlinePreviewHtml ? `<p class="mini-label" style="text-align:center;">Không có sẵn — nhấn Enter để tra mở rộng.</p>` : '');
 
     dictResults.innerHTML = fullCta + onlinePreviewHtml + listHtml;
   }
@@ -5506,8 +5519,24 @@
   }
 
   // Form submissions
-  viewRoot.addEventListener('submit', e => {
+  viewRoot.addEventListener('submit', async e => {
     e.preventDefault();
+    if (e.target.id === 'sync-auth-form') {
+      const email = (document.getElementById('sync-email-input')?.value || '').trim();
+      const password = document.getElementById('sync-password-input')?.value || '';
+      if (!email || password.length < 6) {
+        showToast('Nhập email hợp lệ và mật khẩu tối thiểu 6 ký tự.');
+        return;
+      }
+      if (!window.ToeicSync) {
+        showToast('Dịch vụ đồng bộ chưa sẵn sàng.');
+        return;
+      }
+      const res = await window.ToeicSync.signIn(email, password);
+      showToast(res.ok ? 'Đã đăng nhập và đồng bộ dữ liệu!' : (res.error || 'Không thể đăng nhập.'));
+      render();
+      return;
+    }
     if (e.target.id === 'full-dict-form') {
       const inp = document.getElementById('full-dict-input');
       lookupFullDictionary(inp ? inp.value : ui.fullDictQuery);
@@ -5590,9 +5619,21 @@
       const ta = document.getElementById('custom-spk-input');
       if (ta) loadCustomSpeakingIPA(ta.value);
     } else if (e.target.id === 'create-set-form') {
+      const titleEl = document.getElementById('new-set-title');
+      const linesEl = document.getElementById('new-set-lines');
+      const title = (titleEl?.value || '').trim();
+      const lines = (linesEl?.value || '').trim();
+      if (!title) {
+        showToast('Hãy nhập tên bộ từ.');
+        if (titleEl) titleEl.focus();
+        return;
+      }
+      if (!lines) {
+        showToast('Hãy nhập ít nhất 1 dòng từ vựng.');
+        if (linesEl) linesEl.focus();
+        return;
+      }
       try {
-        const title = document.getElementById('new-set-title').value;
-        const lines = document.getElementById('new-set-lines').value;
         const created = Store.addCustomSet(title, lines);
         showToast(`Đã tạo bộ từ "${created.title}" (${created.count} từ).`);
         openSet(created.id, 'overview');
