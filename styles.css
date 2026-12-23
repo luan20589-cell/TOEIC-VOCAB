@@ -2870,25 +2870,27 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: var(--space-3);
-  padding: var(--space-2) 0;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
   text-align: center;
 }
 .fc-examples-list {
   display: grid;
-  gap: var(--space-2);
+  gap: 6px;
   text-align: left;
   background: var(--bg-elevated);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  padding: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  max-height: 148px;
+  overflow-y: auto;
 }
 .fc-example-item {
   display: grid;
   gap: 2px;
 }
 .fc-example-item + .fc-example-item {
-  padding-top: var(--space-2);
+  padding-top: 6px;
   border-top: 1px dashed var(--border-default);
 }
 .fc-example-en {
@@ -2896,15 +2898,15 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  font-size: 0.9rem;
+  font-size: 0.86rem;
   color: var(--text-primary);
-  line-height: 1.4;
+  line-height: 1.35;
 }
 .fc-example-vi {
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   color: var(--text-secondary);
-  line-height: 1.4;
-  padding-left: 14px;
+  line-height: 1.35;
+  padding-left: 12px;
 }
 .fc-example-vi.is-loading {
   color: var(--text-muted);
@@ -2913,6 +2915,8 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
 
 .fc-pager {
   margin-top: var(--space-3);
+  justify-content: center;
+  gap: 10px;
 }
 .srs-grid-4 {
   margin-top: var(--space-3);
