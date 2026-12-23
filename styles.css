@@ -686,6 +686,10 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
 
 .input { flex: 1 1 200px; min-width: 0; }
 .textarea { width: 100%; min-height: 110px; padding: var(--space-3); resize: vertical; }
+.select {
+  height: 44px;
+  line-height: 1.4;
+}
 
 /* Mic-First Flashcard Carousel */
 .flashcard-stage { max-width: 720px; margin: 0 auto var(--space-6); }
@@ -1254,10 +1258,11 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
 }
 
 /* Bottom-Right Floating Dictionary Pill & Drawer */
+.dict-pill[hidden] { display: none !important; }
 .dict-pill {
   position: fixed;
-  right: var(--space-5);
-  bottom: var(--space-5);
+  right: 16px;
+  bottom: 16px;
   z-index: 45;
   display: inline-flex;
   align-items: center;
@@ -2656,6 +2661,14 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
   }
   .vocab-row {
     padding: var(--space-3);
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .vocab-row-actions {
+    width: 100%;
+    justify-content: flex-start;
+    padding-top: var(--space-2);
+    border-top: 1px dashed var(--border-subtle);
   }
 }
 
