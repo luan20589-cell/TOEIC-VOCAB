@@ -2677,21 +2677,69 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
 .sync-dot.is-synced { background: var(--status-success); }
 .sync-dot.is-syncing { background: var(--accent-primary); }
 .sync-dot.is-error { background: var(--status-danger); }
+.sync-card {
+  margin-bottom: var(--space-4);
+  padding: var(--space-4);
+}
+.sync-card-bar {
+  padding: var(--space-3) var(--space-4);
+}
+.sync-bar-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+.sync-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sync-email {
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+}
+.sync-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
 .sync-card-head {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-2);
 }
-.sync-auth-grid {
+.sync-auth-row {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: center;
   margin-top: var(--space-3);
 }
-@media (max-width: 768px) {
-  .sync-auth-grid { grid-template-columns: 1fr; }
+.sync-auth-btns {
+  display: flex;
+  gap: var(--space-2);
+}
+.settings-data-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.settings-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+@media (max-width: 900px) {
+  .sync-auth-row { grid-template-columns: 1fr; }
+  .sync-auth-btns .btn { flex: 1; }
 }
 
 @media (max-width: 480px) {
