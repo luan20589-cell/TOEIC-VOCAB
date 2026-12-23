@@ -2659,6 +2659,41 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
   }
 }
 
+/* Supabase Cloud Sync UI */
+.sync-sidebar-btn {
+  width: 100%;
+  margin-top: var(--space-2);
+  justify-content: flex-start;
+  gap: 8px;
+  font-size: 0.78rem;
+}
+.sync-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+.sync-dot.is-synced { background: var(--status-success); }
+.sync-dot.is-syncing { background: var(--accent-primary); }
+.sync-dot.is-error { background: var(--status-danger); }
+.sync-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+.sync-auth-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+@media (max-width: 768px) {
+  .sync-auth-grid { grid-template-columns: 1fr; }
+}
+
 @media (max-width: 480px) {
   .lbl-long { display: none; }
   .lbl-short { display: inline; }
