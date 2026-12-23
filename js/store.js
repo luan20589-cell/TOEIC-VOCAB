@@ -25,6 +25,7 @@ window.ToeicStore = (function () {
       dictHistory: [],  // up to 20 recent unique lowercase dictionary queries
       speakingHistory: [], // [{ text, score, engine, date }]
       weakPhonemes: {},    // { 'θ': count, 'END:t': count }
+      updatedAt: 0,
       settings: {
         theme: 'dark',
         ttsRate: 1.0,
@@ -109,11 +110,18 @@ window.ToeicStore = (function () {
       dictHistory: sanitizeDictHistory(src.dictHistory),
       speakingHistory: Array.isArray(src.speakingHistory) ? src.speakingHistory : [],
       weakPhonemes: isPlainObject(src.weakPhonemes) ? Object.assign({}, src.weakPhonemes) : {},
+      updatedAt: Number(src.updatedAt) || 0,
       settings: mergedSettings
     };
   }
 
   let state = load();
+  const changeListeners = new Set();
+
+  function onChange(fn) {
+    if (typeof fn === 'function') changeListeners.add(fn);
+    return () => changeListeners.delete(fn);
+  }
 
   function load() {
     try {
@@ -148,9 +156,16 @@ window.ToeicStore = (function () {
     return defaultState();
   }
 
-  function save() {
+  function save(opts) {
+    const silent = Boolean(opts && opts.silent);
+    if (!silent) state.updatedAt = Date.now();
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      if (!silent) {
+        changeListeners.forEach(fn => {
+          try { fn(state); } catch (_) { /* ignore */ }
+        });
+      }
       return true;
     } catch (err) {
       try {
@@ -160,6 +175,14 @@ window.ToeicStore = (function () {
       } catch (_) { /* ignore */ }
       return false;
     }
+  }
+
+  function replaceStateSilent(nextRaw) {
+    const keepKey = state.settings && state.settings.geminiApiKey ? state.settings.geminiApiKey : '';
+    state = normalizeState(nextRaw);
+    state.settings.geminiApiKey = keepKey;
+    save({ silent: true });
+    return state;
   }
 
   function recordActivity(points = 1, xpGain = 10) {
@@ -329,6 +352,7 @@ window.ToeicStore = (function () {
       next.status = 'mastered';
     }
 
+    next.updatedAt = now;
     state.vocab[wordId] = next;
 
     if (!opts || !opts.skipTrouble) {
@@ -348,6 +372,7 @@ window.ToeicStore = (function () {
       reps: 0, interval: 0, ease: 2.5, dueAt: 0, status: 'new', wrongCount: 0, favorite: false
     };
     prev.favorite = !prev.favorite;
+    prev.updatedAt = Date.now();
     state.vocab[wordId] = prev;
     save();
     return prev.favorite;
@@ -372,6 +397,7 @@ window.ToeicStore = (function () {
       resolveTroubleStep(wordId, true);
       recordActivity(1, 10);
     }
+    next.updatedAt = now;
     state.vocab[wordId] = next;
     save();
     return next.status === 'mastered';
@@ -934,6 +960,8 @@ window.ToeicStore = (function () {
     getAudioCacheStats,
     exportJson,
     importJson,
-    resetAll
+    resetAll,
+    onChange,
+    replaceStateSilent
   };
 })();
