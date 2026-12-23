@@ -2598,7 +2598,7 @@ Return ONLY valid JSON with this exact schema:
       if (!words.length) score = 0;
       tips.push('Câu quá ngắn hoặc chưa hoàn chỉnh (cần tối thiểu 4 từ có chủ ngữ và vị ngữ).');
       if (item.word && !termUsed) tips.push(`Cảnh báo: Bạn chưa dùng từ mục tiêu "${item.word}" trong câu.`);
-      const suggested = text ? (hasCap ? text : text.charAt(0).toUpperCase() + text.slice(1)) + (hasPunct ? '' : '.') : (item.example || '');
+      const suggested = item.example || '';
       return { source: 'local', score, termUsed, cefr: 'A1', tone: 'Quá ngắn', corrected: suggested, tip: tips.join(' ') };
     }
 
@@ -2608,7 +2608,7 @@ Return ONLY valid JSON with this exact schema:
       if (words.length < 6) tips.push('Hãy mở rộng thêm bối cảnh công sở để đạt chuẩn TOEIC 700+.');
       if (!hasCap) tips.push('Nên viết hoa chữ cái đầu câu.');
       if (!hasPunct) tips.push('Nên kết thúc câu bằng dấu chấm (.) hoặc dấu hỏi (?).');
-      const suggested = (hasCap ? text : text.charAt(0).toUpperCase() + text.slice(1)) + (hasPunct ? '' : '.');
+      const suggested = item.example || '';
       return { source: 'local', score, termUsed: false, cefr: score >= 35 ? 'A2' : 'A1', tone: 'Thiếu từ mục tiêu', corrected: suggested, tip: tips.join(' ') };
     }
 
@@ -2687,10 +2687,10 @@ Return ONLY valid JSON: {"score":<0-100>,"termUsed":<bool>,"cefr":"<A2|B1|B2|C1>
     }
     if (pos === 'adj') {
       return pickUnique([
-        `Management requested a more ${lowerW} approach for the upcoming project phase.`,
+        `Management requested an ${lowerW} approach for the upcoming project phase.`,
         `Supervisors noted that ${lowerW} procedures help clients and partners stay fully aligned.`,
         `Please confirm that every ${lowerW} detail is verified before the weekly briefing.`,
-        `Recent feedback showed that a ${lowerW} schedule improves coordination across all branches.`,
+        `Recent feedback showed that ${lowerW} scheduling improves coordination across all branches.`,
         `Team leads emphasized maintaining ${lowerW} standards throughout this quarter.`
       ]);
     }
