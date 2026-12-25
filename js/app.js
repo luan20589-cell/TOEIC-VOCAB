@@ -2515,7 +2515,7 @@
 
   function renderMatchStage() {
     if (ui.matchEnTiles.length < 1) {
-      return renderNeedMasteredEmpty();
+      return renderNeedLearningEmpty();
     }
 
     if (ui.matchComplete) {
@@ -2631,7 +2631,7 @@
       return `
         <div class="empty-state">
           <h2>Hoàn thành Learn: ${ui.learnScore}/${ui.learnItems.length} (${pct}%)</h2>
-          <p>Các câu sai đã tự động được xếp lịch ôn lại sớm trong SRS và hàng đợi Từ hay sai.</p>
+          <p>Các câu sai đã tự động được thêm vào hàng đợi Từ hay sai để ôn kỹ hơn.</p>
           <button class="btn btn-primary" type="button" data-action="learn-restart">Làm vòng mới</button>
         </div>
       `;
@@ -3382,9 +3382,9 @@
   }
 
   function renderAllInOneStage() {
-    if (!ui.aioWords.length) return renderNeedMasteredEmpty();
+    if (!ui.aioWords.length) return renderNeedLearningEmpty();
     const w = ui.aioCurrentWord || pickAioWordForStep(ui.aioStep);
-    if (!w) return renderNeedMasteredEmpty();
+    if (!w) return renderNeedLearningEmpty();
     ui.aioCurrentWord = w;
     const stepLabels = ['1. Flashcard', '2. Trắc nghiệm', '3. Dictation', '4. Speaking'];
 
@@ -3491,7 +3491,7 @@
     return `
       <div class="question-card" style="max-width:720px; margin:0 auto;">
         <div class="question-meta">
-          <span class="badge badge-primary">All-in-One ∞ • Lượt ${ui.aioRoundCount} (${ui.aioWords.length} từ thuộc)</span>
+          <span class="badge badge-primary">All-in-One ∞ • Lượt ${ui.aioRoundCount} (${ui.aioWords.length} từ chưa thuộc)</span>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             ${stepLabels.map((lbl, i) => `<span class="badge ${i === ui.aioStep ? 'badge-primary' : i < ui.aioStep ? 'badge-success' : 'badge-neutral'}">${lbl}</span>`).join('')}
           </div>

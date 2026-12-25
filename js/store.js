@@ -653,7 +653,7 @@ window.ToeicStore = (function () {
   function getDailyBatch(setObj) {
     const today = todayStr();
     const goal = Math.max(5, Math.min(200, Number(state.dailyGoal) || 25));
-    if (!setObj || !setObj.id || !Array.isArray(setObj.words) || !setObj.words.length) {
+    if (!setObj || !setObj.id || setObj.isVirtual || !Array.isArray(setObj.words) || !setObj.words.length) {
       return { words: [], date: today, goal, remainingUnstudied: 0 };
     }
 
@@ -727,7 +727,7 @@ window.ToeicStore = (function () {
   function advanceDailyBatch(setObj) {
     const today = todayStr();
     const goal = Math.max(5, Math.min(200, Number(state.dailyGoal) || 25));
-    if (!setObj || !setObj.id || !Array.isArray(setObj.words) || !setObj.words.length) {
+    if (!setObj || !setObj.id || setObj.isVirtual || !Array.isArray(setObj.words) || !setObj.words.length) {
       return { words: [], date: today, goal, remainingUnstudied: 0 };
     }
 
@@ -853,7 +853,7 @@ window.ToeicStore = (function () {
       next.updatedAt = now;
       state.vocab[wordId] = next;
       syncMasteredToday(wordId, wasMastered, true);
-      resolveTroubleStep(wordId, true);
+      resolveTroubleStep(wordId, true, true);
       recordActivity(1, 10);
     }
     return next.status === 'mastered';
