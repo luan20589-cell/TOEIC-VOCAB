@@ -22,7 +22,7 @@
   <script src="../js/vocab-sets-4.js?v=20261225d"></script>
   <script src="../js/data-vocab.js?v=20261225d"></script>
   <script src="../js/vocab-enrichment.js?v=20261225d"></script>
-  <script src="../js/store.js?v=20261225d"></script>
+  <script src="../js/store.js?v=20261225e"></script>
   <script src="../js/sync.js?v=20261225d"></script>
   <script src="../js/tts.js?v=20261225d"></script>
   <script src="../js/dictionary.js?v=20261225d"></script>
@@ -1640,6 +1640,94 @@
           mergedOrderSaved.customSets[0]?.id === 'saved-dict-words' &&
           mergedSavedList?.words[0]?.id === 'dict_newest' &&
           mergedSavedList?.words[1]?.id === 'dict_older');
+
+        // ============================================================
+        // 17. Upgraded SRS Suite (Strict SM-2 Order, 00:00 Due Alignment, Undo Snapshots, Priority Queue, 7-Day Forecast)
+        // ============================================================
+        // 17a. previewSrsIntervals enforces strict again < hard < good < easy across new, reps=1/iv=1, and reps=3/iv=10 cards
+        const srsFixedNow = new Date(2026, 11, 25, 14, 30, 0, 0).getTime();
+        const srsWNew = vocab[10].id;
+        const srsW1 = vocab[11].id;
+        const srsW3 = vocab[12].id;
+        window.ToeicStore.importJson(JSON.stringify({
+          vocab: {
+            [srsW1]: { reps: 1, interval: 1, ease: 2.5, dueAt: srsFixedNow - 1000, status: 'learning', wrongCount: 0, favorite: false },
+            [srsW3]: { reps: 3, interval: 10, ease: 2.5, dueAt: srsFixedNow - 1000, status: 'mastered', wrongCount: 0, favorite: false }
+          }
+        }));
+        const pNew = window.ToeicStore.previewSrsIntervals(srsWNew, srsFixedNow);
+        const p1 = window.ToeicStore.previewSrsIntervals(srsW1, srsFixedNow);
+        const p3 = window.ToeicStore.previewSrsIntervals(srsW3, srsFixedNow);
+        const isStrict = p => p.again.interval < p.hard.interval && p.hard.interval < p.good.interval && p.good.interval < p.easy.interval;
+        assert('17a SRS Strict Ordering: again < hard < good < easy for new, reps=1/iv=1, and reps=3/iv=10 cards',
+          isStrict(pNew) &&
+          isStrict(p1) &&
+          isStrict(p3) &&
+          p1.easy.interval > p1.good.interval &&
+          p3.easy.label.includes('tháng'));
+
+        // 17b. 00:00 local-day alignment for interval >= 1 and relative ms for again (5 min) & first hard (12 hours)
+        const dGood = new Date(pNew.good.dueAt);
+        const dEasy = new Date(pNew.easy.dueAt);
+        const dHard1 = new Date(p1.hard.dueAt);
+        assert('17b SRS 00:00 Alignment: interval >= 1 snaps to 00:00:00 local time while again (5m) and first hard (12h) stay relative',
+          (pNew.again.dueAt - srsFixedNow) === 5 * 60 * 1000 &&
+          (pNew.hard.dueAt - srsFixedNow) === 12 * 60 * 60 * 1000 &&
+          dGood.getHours() === 0 && dGood.getMinutes() === 0 && dGood.getSeconds() === 0 &&
+          dEasy.getHours() === 0 && dEasy.getMinutes() === 0 && dEasy.getSeconds() === 0 &&
+          dHard1.getHours() === 0 && dHard1.getMinutes() === 0 && dHard1.getSeconds() === 0);
+
+        // 17c. captureVocabSnapshot + restoreVocabSnapshot restores vocab, trouble, xp & masteredLog cleanly
+        const undoId = vocab[13].id;
+        window.ToeicStore.importJson(JSON.stringify({ vocab: {}, trouble: {}, xp: 100, streak: 2, masteredLog: {} }));
+        const snapBefore = window.ToeicStore.captureVocabSnapshot(undoId);
+        window.ToeicStore.reviewVocab(undoId, 'easy');
+        const xpAfterReview = window.ToeicStore.getState().xp;
+        const masteredAfterReview = window.ToeicStore.getState().vocab[undoId]?.status;
+        window.ToeicStore.restoreVocabSnapshot(snapBefore);
+        const stAfterUndo = window.ToeicStore.getState();
+        const todayKey17 = (() => {
+          const d = new Date();
+          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        })();
+        assert('17c SRS Undo Snapshot: captureVocabSnapshot + restoreVocabSnapshot restores vocab, trouble, xp & masteredLog',
+          xpAfterReview > 100 &&
+          masteredAfterReview === 'mastered' &&
+          !stAfterUndo.vocab[undoId] &&
+          !stAfterUndo.trouble[undoId] &&
+          stAfterUndo.xp === 100 &&
+          !(stAfterUndo.masteredLog?.[todayKey17] || []).includes(undoId));
+
+        // 17d. getSrsDueQueue prioritizes trouble/wrongCount & oldest dueAt with limit, and getSrsForecast(7) returns 7 days
+        const now17 = Date.now();
+        const dayMs17 = 24 * 60 * 60 * 1000;
+        const qW1 = vocab[14].id; // older overdue, no trouble
+        const qW2 = vocab[15].id; // newer overdue, IN trouble -> MUST rank first!
+        const qW3 = vocab[16].id; // slightly overdue, no trouble
+        const qWFuture = vocab[17].id; // due in 2 days
+        window.ToeicStore.importJson(JSON.stringify({
+          vocab: {
+            [qW1]: { reps: 1, interval: 1, ease: 2.5, dueAt: now17 - 3 * dayMs17, status: 'learning', wrongCount: 0 },
+            [qW2]: { reps: 1, interval: 1, ease: 2.3, dueAt: now17 - 1 * dayMs17, status: 'learning', wrongCount: 2 },
+            [qW3]: { reps: 1, interval: 1, ease: 2.5, dueAt: now17 - 5000, status: 'learning', wrongCount: 0 },
+            [qWFuture]: { reps: 2, interval: 4, ease: 2.5, dueAt: now17 + 2 * dayMs17, status: 'mastered', wrongCount: 0 }
+          },
+          trouble: {
+            [qW2]: { score: 4, wrongCount: 2, lastAt: now17 - 1000 }
+          }
+        }));
+        const dueQ = window.ToeicStore.getSrsDueQueue(vocab.slice(14, 18), 2);
+        const forecast7 = window.ToeicStore.getSrsForecast(7);
+        assert('17d SRS Priority Queue & 7-Day Forecast: prioritizes trouble/oldest due with limit & forecasts 7 days',
+          dueQ.totalDue === 3 &&
+          dueQ.items.length === 2 &&
+          dueQ.items[0].id === qW2 &&
+          dueQ.items[1].id === qW1 &&
+          Array.isArray(forecast7) &&
+          forecast7.length === 7 &&
+          forecast7[0].isToday === true &&
+          forecast7[0].count === 3 &&
+          forecast7[2].count >= 1);
       } finally {
         Storage.prototype.setItem = origSetItem;
         window.fetch = origFetch;

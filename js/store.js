@@ -37,7 +37,8 @@ window.ToeicStore = (function () {
         ttsAccent: 'en-US',
         geminiApiKey: '',
         useBrowserPhonemeModel: true,
-        dashTimeSec: 6.5
+        dashTimeSec: 6.5,
+        srsPromptMode: 'en-vi'
       }
     };
   }
@@ -128,6 +129,9 @@ window.ToeicStore = (function () {
     const mergedSettings = Object.assign({}, base.settings, isPlainObject(src.settings) ? src.settings : {});
     delete mergedSettings.showTactics;
     mergedSettings.dashTimeSec = Math.max(2, Math.min(10, Number(mergedSettings.dashTimeSec) || 6.5));
+    if (!['en-vi', 'vi-en', 'audio'].includes(mergedSettings.srsPromptMode)) {
+      mergedSettings.srsPromptMode = 'en-vi';
+    }
 
     return {
       dailyGoal: Math.max(5, Math.min(200, Number(src.dailyGoal) || base.dailyGoal)),
@@ -365,6 +369,223 @@ window.ToeicStore = (function () {
     else delete state.masteredLog[today];
   }
 
+  function startOfLocalDayMs(ts, addDays = 0) {
+    const d = new Date(ts);
+    d.setHours(0, 0, 0, 0);
+    if (addDays) d.setDate(d.getDate() + addDays);
+    return d.getTime();
+  }
+
+  function formatSrsIntervalLabel(intervalDays) {
+    const iv = Number(intervalDays) || 0;
+    if (iv <= 0) return '5 phút';
+    if (iv < 1) return '12 giờ';
+    if (iv < 30) return `${Math.round(iv)} ngày`;
+    if (iv < 365) {
+      const mo = Number((iv / 30).toFixed(1));
+      return `~${mo} tháng`;
+    }
+    const yr = Number((iv / 365).toFixed(1));
+    return `~${yr} năm`;
+  }
+
+  // Pure SM-2 scheduler enforcing strict Again < Hard < Good < Easy and local 00:00 due dates for interval >= 1 day
+  function computeNextSrs(prevRaw, quality, now = Date.now()) {
+    const prev = Object.assign({
+      reps: 0,
+      interval: 0,
+      ease: 2.5,
+      dueAt: 0,
+      status: 'new',
+      wrongCount: 0,
+      favorite: false
+    }, isPlainObject(prevRaw) ? prevRaw : {});
+
+    const prevReps = Math.max(0, Number(prev.reps) || 0);
+    const prevInterval = Math.max(0, Number(prev.interval) || 0);
+    const prevEase = Math.max(1.3, Math.min(3.0, Number(prev.ease) || 2.5));
+
+    const hardInterval = prevInterval <= 0 ? 0.5 : Math.max(1, Math.round(prevInterval * 1.2));
+    const goodReps = prevReps + 1;
+    let goodInterval;
+    if (goodReps === 1) goodInterval = 1;
+    else if (goodReps === 2) goodInterval = Math.max(hardInterval + 1, 4);
+    else goodInterval = Math.max(hardInterval + 1, Math.round(Math.max(1, prevInterval) * prevEase));
+
+    const easyEase = Math.min(3.0, prevEase + 0.15);
+    const easyBase = prevReps === 0 ? 4 : Math.round(Math.max(1, prevInterval) * easyEase * 1.3);
+    const easyInterval = Math.max(goodInterval + 1, easyBase);
+
+    const next = Object.assign({}, prev);
+    if (quality === 'again') {
+      next.reps = 0;
+      next.interval = 0;
+      next.ease = Math.max(1.3, prevEase - 0.25);
+      next.dueAt = now + 5 * 60 * 1000; // 5 minutes
+      next.status = 'learning';
+      next.wrongCount = (prev.wrongCount || 0) + 1;
+    } else if (quality === 'hard') {
+      next.reps = Math.max(1, prevReps);
+      next.interval = hardInterval;
+      next.ease = Math.max(1.3, prevEase - 0.15);
+      next.dueAt = hardInterval < 1 ? (now + 12 * 60 * 60 * 1000) : startOfLocalDayMs(now, hardInterval);
+      next.status = 'learning';
+    } else if (quality === 'good') {
+      next.reps = goodReps;
+      next.interval = goodInterval;
+      next.ease = prevEase;
+      next.dueAt = startOfLocalDayMs(now, goodInterval);
+      next.status = goodReps >= 2 ? 'mastered' : 'learning';
+    } else if (quality === 'easy') {
+      next.reps = prevReps + 2;
+      next.interval = easyInterval;
+      next.ease = easyEase;
+      next.dueAt = startOfLocalDayMs(now, easyInterval);
+      next.status = 'mastered';
+    }
+    return next;
+  }
+
+  function previewSrsIntervals(wordId, now = Date.now()) {
+    const prev = state.vocab[wordId] || null;
+    const out = {};
+    ['again', 'hard', 'good', 'easy'].forEach(q => {
+      const next = computeNextSrs(prev, q, now);
+      out[q] = {
+        interval: next.interval,
+        dueAt: next.dueAt,
+        label: formatSrsIntervalLabel(next.interval)
+      };
+    });
+    return out;
+  }
+
+  function captureVocabSnapshot(wordId) {
+    const id = String(wordId || '').trim();
+    const today = todayStr();
+    return {
+      wordId: id,
+      today,
+      hasVocab: Object.prototype.hasOwnProperty.call(state.vocab || {}, id),
+      vocab: state.vocab?.[id] ? JSON.parse(JSON.stringify(state.vocab[id])) : null,
+      hasTrouble: Object.prototype.hasOwnProperty.call(state.trouble || {}, id),
+      trouble: state.trouble?.[id] ? JSON.parse(JSON.stringify(state.trouble[id])) : null,
+      hasTroubleResolvedAt: Object.prototype.hasOwnProperty.call(state.troubleResolvedAt || {}, id),
+      troubleResolvedAt: state.troubleResolvedAt?.[id] || null,
+      xp: state.xp || 0,
+      streak: state.streak || 0,
+      lastStudyDate: state.lastStudyDate || null,
+      hasDailyLog: Object.prototype.hasOwnProperty.call(state.dailyLog || {}, today),
+      dailyLogCount: state.dailyLog?.[today],
+      hasMasteredLog: Object.prototype.hasOwnProperty.call(state.masteredLog || {}, today),
+      masteredLogIds: Array.isArray(state.masteredLog?.[today]) ? [...state.masteredLog[today]] : null
+    };
+  }
+
+  function restoreVocabSnapshot(snapshot) {
+    if (!isPlainObject(snapshot) || !snapshot.wordId) return false;
+    const id = snapshot.wordId;
+    const day = snapshot.today || todayStr();
+
+    if (!isPlainObject(state.vocab)) state.vocab = {};
+    if (snapshot.hasVocab && snapshot.vocab) state.vocab[id] = JSON.parse(JSON.stringify(snapshot.vocab));
+    else delete state.vocab[id];
+
+    if (!isPlainObject(state.trouble)) state.trouble = {};
+    if (snapshot.hasTrouble && snapshot.trouble) state.trouble[id] = JSON.parse(JSON.stringify(snapshot.trouble));
+    else delete state.trouble[id];
+
+    if (!isPlainObject(state.troubleResolvedAt)) state.troubleResolvedAt = {};
+    if (snapshot.hasTroubleResolvedAt && snapshot.troubleResolvedAt) state.troubleResolvedAt[id] = snapshot.troubleResolvedAt;
+    else delete state.troubleResolvedAt[id];
+
+    state.xp = Math.max(0, Number(snapshot.xp) || 0);
+    state.streak = Math.max(0, Number(snapshot.streak) || 0);
+    state.lastStudyDate = typeof snapshot.lastStudyDate === 'string' && snapshot.lastStudyDate ? snapshot.lastStudyDate : null;
+
+    if (!isPlainObject(state.dailyLog)) state.dailyLog = {};
+    if (snapshot.hasDailyLog && Number.isFinite(Number(snapshot.dailyLogCount))) {
+      state.dailyLog[day] = Number(snapshot.dailyLogCount);
+    } else {
+      delete state.dailyLog[day];
+    }
+
+    if (!isPlainObject(state.masteredLog)) state.masteredLog = {};
+    if (snapshot.hasMasteredLog && Array.isArray(snapshot.masteredLogIds) && snapshot.masteredLogIds.length) {
+      state.masteredLog[day] = [...snapshot.masteredLogIds];
+    } else {
+      delete state.masteredLog[day];
+    }
+
+    save();
+    return true;
+  }
+
+  function getSrsDueQueue(words, limit = 20) {
+    const now = Date.now();
+    const pool = Array.isArray(words) ? words : getAllWords();
+    const seen = new Set();
+    const dueEntries = [];
+
+    for (let i = 0; i < pool.length; i++) {
+      const w = pool[i];
+      if (!w || !w.id || seen.has(w.id)) continue;
+      seen.add(w.id);
+      const rec = state.vocab[w.id];
+      if (!rec || !(rec.dueAt > 0 && rec.dueAt <= now)) continue;
+      const tScore = Number(state.trouble?.[w.id]?.score) || 0;
+      const wrongCount = Number(rec.wrongCount) || 0;
+      const priorityWeight = (tScore > 0 ? 1000 + tScore * 10 : 0) + wrongCount * 5;
+      dueEntries.push({ word: w, priorityWeight, dueAt: Number(rec.dueAt) || 0 });
+    }
+
+    dueEntries.sort((a, b) => (b.priorityWeight - a.priorityWeight) || (a.dueAt - b.dueAt));
+    const totalDue = dueEntries.length;
+    const maxItems = (limit === undefined || limit === null) ? 20 : Math.max(0, Number(limit) || 0);
+    return {
+      items: dueEntries.slice(0, maxItems).map(e => e.word),
+      totalDue
+    };
+  }
+
+  function getSrsForecast(days = 7) {
+    const countDays = Math.max(1, Math.min(30, Number(days) || 7));
+    const todayStart = startOfLocalDayMs(Date.now(), 0);
+    const dayNames = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+    const buckets = [];
+
+    for (let i = 0; i < countDays; i++) {
+      const start = startOfLocalDayMs(todayStart, i);
+      const end = startOfLocalDayMs(todayStart, i + 1);
+      const d = new Date(start);
+      const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const label = i === 0 ? 'Hôm nay' : i === 1 ? 'Ngày mai' : `${dayNames[d.getDay()]} ${d.getDate()}/${d.getMonth() + 1}`;
+      buckets.push({ date: dateStr, label, isToday: i === 0, start, end, count: 0 });
+    }
+
+    const seen = new Set();
+    const allWords = getAllWords();
+    for (let i = 0; i < allWords.length; i++) {
+      const w = allWords[i];
+      if (!w || !w.id || seen.has(w.id)) continue;
+      seen.add(w.id);
+      const rec = state.vocab[w.id];
+      if (!rec || !(rec.dueAt > 0)) continue;
+      if (rec.dueAt < buckets[0].end) {
+        buckets[0].count += 1;
+      } else {
+        for (let b = 1; b < buckets.length; b++) {
+          if (rec.dueAt >= buckets[b].start && rec.dueAt < buckets[b].end) {
+            buckets[b].count += 1;
+            break;
+          }
+        }
+      }
+    }
+
+    return buckets.map(({ date, label, isToday, count }) => ({ date, label, isToday, count }));
+  }
+
   // 4-level SM-2 SRS: 'again' | 'hard' | 'good' | 'easy'
   function reviewVocab(wordId, quality, opts = {}) {
     const now = Date.now();
@@ -378,35 +599,7 @@ window.ToeicStore = (function () {
       favorite: false
     };
     const wasMastered = prev.status === 'mastered';
-
-    const next = Object.assign({}, prev);
-    if (quality === 'again') {
-      next.reps = 0;
-      next.interval = 0;
-      next.ease = Math.max(1.3, next.ease - 0.25);
-      next.dueAt = now + 5 * 60 * 1000; // 5 minutes
-      next.status = 'learning';
-      next.wrongCount = (next.wrongCount || 0) + 1;
-    } else if (quality === 'hard') {
-      next.reps = Math.max(1, next.reps);
-      next.interval = next.interval ? Math.max(1, Math.round(next.interval * 1.2)) : 0.5;
-      next.ease = Math.max(1.3, next.ease - 0.15);
-      next.dueAt = now + next.interval * DAY_MS;
-      next.status = 'learning';
-    } else if (quality === 'good') {
-      next.reps += 1;
-      if (next.reps === 1) next.interval = 1;
-      else if (next.reps === 2) next.interval = 4;
-      else next.interval = Math.round(next.interval * next.ease);
-      next.dueAt = now + next.interval * DAY_MS;
-      next.status = next.reps >= 2 ? 'mastered' : 'learning';
-    } else if (quality === 'easy') {
-      next.reps += 2;
-      next.ease = Math.min(3.0, next.ease + 0.15);
-      next.interval = next.reps <= 2 ? 4 : Math.round(next.interval * next.ease * 1.3);
-      next.dueAt = now + next.interval * DAY_MS;
-      next.status = 'mastered';
-    }
+    const next = computeNextSrs(prev, quality, now);
 
     if (opts && opts.preserveMastered && wasMastered) {
       next.status = 'mastered';
@@ -1027,6 +1220,12 @@ window.ToeicStore = (function () {
 
   return {
     getState: () => state,
+    computeNextSrs,
+    previewSrsIntervals,
+    captureVocabSnapshot,
+    restoreVocabSnapshot,
+    getSrsDueQueue,
+    getSrsForecast,
     reviewVocab,
     toggleFavorite,
     toggleMastered,

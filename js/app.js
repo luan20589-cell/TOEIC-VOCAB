@@ -45,6 +45,10 @@
     fcMicResult: null,
     fcRecording: false,
     fcGrading: false,
+    srsTotalDue: 0,
+    srsSessionDoneCount: 0,
+    srsRequeueCount: 0,
+    srsUndoStack: [],
     listFilter: 'all',     // all | new | learning | mastered | starred
     listSort: 'original',  // original | starred | weak
     listMicWordId: null,
@@ -982,6 +986,7 @@
     clearDashTimer();
     ui.spkTipPhoneme = null;
     ui.spkTipCardId = '';
+    if (view !== 'srs') resetSrsSessionMeta();
     ui.view = view;
     if (view === 'srs') initGlobalSRS();
     if (view === 'trouble') initTroubleSession();
@@ -1023,6 +1028,7 @@
     ui.listMicResult = null;
     ui.spkTipPhoneme = null;
     ui.spkTipCardId = '';
+    resetSrsSessionMeta();
     if (mode !== 'overview') initSetMode(setObj, mode);
     render();
     if (mode === 'overview' && ui.fcWords[0]) {
@@ -1030,6 +1036,27 @@
       speakUS(firstFc.word, { pos: firstFc.pos || '', ipa: firstFc.ipaUS || firstFc.ipa || '' });
     }
     window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  function getSrsPromptMode() {
+    const m = Store.getState().settings?.srsPromptMode;
+    return ['en-vi', 'vi-en', 'audio'].includes(m) ? m : 'en-vi';
+  }
+
+  function isActiveSrsMode() {
+    return ui.view === 'srs' || (ui.view === 'set' && ui.setMode === 'srs');
+  }
+
+  function resetSrsSessionMeta() {
+    ui.srsUndoStack = [];
+    ui.srsSessionDoneCount = 0;
+    ui.srsRequeueCount = 0;
+  }
+
+  function autoSpeakSrsCardFront(card) {
+    if (!card) return;
+    if (getSrsPromptMode() === 'vi-en') return; // Never spoil English word on Việt -> Anh front face
+    speakUS(card.word, { pos: card.pos || '', ipa: card.ipaUS || card.ipa || '' });
   }
 
   function speakUS(word, opts = {}) {
@@ -1069,6 +1096,7 @@
     if (!allTopicWords.length) return;
 
     if (mode === 'overview') {
+      resetSrsSessionMeta();
       ui.fcWords = [...allTopicWords];
       ui.fcIndex = Math.min(ui.fcIndex, Math.max(0, ui.fcWords.length - 1));
       ui.fcFlipped = false;
@@ -1080,18 +1108,23 @@
     }
 
     if (mode === 'srs') {
+      resetSrsSessionMeta();
       const st = Store.getState().vocab;
-      const now = Date.now();
-      const due = allTopicWords.filter(w => !st[w.id] || st[w.id].dueAt <= now);
-      ui.fcWords = due.length ? due : [...allTopicWords];
+      const dueRes = Store.getSrsDueQueue ? Store.getSrsDueQueue(allTopicWords, 20) : { items: [], totalDue: 0 };
+      ui.srsTotalDue = dueRes.totalDue;
+      let queue = dueRes.items;
+      if (!queue.length) {
+        const unstudied = allTopicWords.filter(w => !st[w.id]);
+        queue = unstudied.length ? unstudied.slice(0, 20) : allTopicWords.slice(0, 20);
+      }
+      ui.fcWords = queue.map(w => Object.assign({}, w));
       ui.fcIndex = 0;
       ui.fcFlipped = false;
       ui.fcMicResult = null;
       ui.fcRecording = false;
       ui.fcGrading = false;
       ui.fcFamilyPreview = null;
-      const firstSrs = ui.fcWords[0];
-      if (firstSrs) speakUS(firstSrs.word, { pos: firstSrs.pos || '', ipa: firstSrs.ipaUS || firstSrs.ipa || '' });
+      autoSpeakSrsCardFront(ui.fcWords[0]);
       return;
     }
 
@@ -1496,6 +1529,163 @@
     });
   }
 
+  function renderSrsActionBarHtml(card) {
+    if (!card) return '';
+    const canUndo = Array.isArray(ui.srsUndoStack) && ui.srsUndoStack.length > 0;
+    const undoBtnHtml = canUndo ? `
+      <div class="srs-undo-row">
+        <button class="btn btn-ghost btn-sm srs-undo-btn" type="button" data-action="srs-undo" title="Hoàn tác lượt chấm gần nhất (Ctrl+Z)">
+          ↶ Hoàn tác <kbd>Ctrl+Z</kbd>
+        </button>
+      </div>
+    ` : '';
+
+    if (!ui.fcFlipped) {
+      return `
+        <div class="srs-reveal-wrap">
+          <button class="btn btn-primary srs-reveal-btn" type="button" data-action="srs-reveal">
+            Hiện đáp án <kbd>Space</kbd>
+          </button>
+        </div>
+        ${undoBtnHtml}
+      `;
+    }
+
+    const preview = typeof Store.previewSrsIntervals === 'function'
+      ? Store.previewSrsIntervals(card.id)
+      : {
+          again: { label: '5 phút' },
+          hard: { label: '12 giờ' },
+          good: { label: '1 ngày' },
+          easy: { label: '4 ngày' }
+        };
+
+    return `
+      <div class="srs-grid-4">
+        <button class="srs-btn again" type="button" data-action="fc-rate" data-quality="again"><strong>1. Again</strong><span>${esc(preview.again.label)}</span></button>
+        <button class="srs-btn hard" type="button" data-action="fc-rate" data-quality="hard"><strong>2. Hard</strong><span>${esc(preview.hard.label)}</span></button>
+        <button class="srs-btn good" type="button" data-action="fc-rate" data-quality="good"><strong>3. Good</strong><span>${esc(preview.good.label)}</span></button>
+        <button class="srs-btn easy" type="button" data-action="fc-rate" data-quality="easy"><strong>4. Easy</strong><span>${esc(preview.easy.label)}</span></button>
+      </div>
+      ${undoBtnHtml}
+    `;
+  }
+
+  function renderSrsForecastChartHtml() {
+    if (typeof Store.getSrsForecast !== 'function') return '';
+    const days = Store.getSrsForecast(7);
+    if (!days.length) return '';
+    const maxCount = Math.max(1, ...days.map(d => d.count));
+    const total7d = days.reduce((sum, d) => sum + d.count, 0);
+
+    return `
+      <div class="srs-forecast" aria-label="Dự báo lịch ôn 7 ngày tới">
+        <div class="srs-forecast-head">
+          <strong>Dự báo lịch ôn 7 ngày tới</strong>
+          <span class="mini-label">Tổng ${total7d} thẻ</span>
+        </div>
+        <div class="srs-forecast-bars">
+          ${days.map(d => {
+            const pct = d.count > 0 ? Math.max(12, Math.round((d.count / maxCount) * 100)) : 4;
+            return `
+              <div class="srs-forecast-col ${d.isToday ? 'is-today' : ''}">
+                <span class="srs-forecast-count">${d.count}</span>
+                <div class="srs-forecast-bar-track" aria-hidden="true">
+                  <div class="srs-forecast-bar-fill ${d.count === 0 ? 'is-zero' : ''}" style="height:${pct}%"></div>
+                </div>
+                <span class="srs-forecast-label">${esc(d.label)}</span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function rateCurrentSrsCard(quality) {
+    if (!isActiveSrsMode()) return;
+    if (!ui.fcFlipped) {
+      showToast('Hãy lật xem đáp án trước khi chấm điểm (Space).');
+      return;
+    }
+    const card = ui.fcWords[ui.fcIndex];
+    if (!card) return;
+    stopAnyActiveMic();
+    clearAudioStatus();
+
+    const snapshot = typeof Store.captureVocabSnapshot === 'function' ? Store.captureVocabSnapshot(card.id) : null;
+    const prevIndex = ui.fcIndex;
+    const prevSessionDoneCount = ui.srsSessionDoneCount;
+    const prevRequeueCount = ui.srsRequeueCount;
+
+    Store.reviewVocab(card.id, quality);
+
+    let requeuedAtIndex = null;
+    if (quality === 'again') {
+      const insertIdx = Math.min(ui.fcIndex + 4, ui.fcWords.length);
+      const requeuedCard = Object.assign({}, card, { _srsRequeue: true });
+      ui.fcWords.splice(insertIdx, 0, requeuedCard);
+      requeuedAtIndex = insertIdx;
+      ui.srsRequeueCount += 1;
+    }
+
+    if (snapshot) {
+      ui.srsUndoStack.push({
+        wordId: card.id,
+        quality,
+        snapshot,
+        prevIndex,
+        requeuedAtIndex,
+        prevSessionDoneCount,
+        prevRequeueCount
+      });
+      if (ui.srsUndoStack.length > 10) ui.srsUndoStack.shift();
+    }
+
+    ui.srsSessionDoneCount += 1;
+    ui.fcIndex += 1;
+    ui.fcFlipped = false;
+    ui.fcMicResult = null;
+    ui.fcFamilyPreview = null;
+    render();
+    autoSpeakSrsCardFront(ui.fcWords[ui.fcIndex]);
+  }
+
+  function undoLastSrsRating() {
+    if (!isActiveSrsMode() || !ui.srsUndoStack.length) return false;
+    stopAnyActiveMic();
+    clearAudioStatus();
+
+    const entry = ui.srsUndoStack.pop();
+    if (entry.requeuedAtIndex !== null && entry.requeuedAtIndex >= 0) {
+      const maybe = ui.fcWords[entry.requeuedAtIndex];
+      if (maybe && maybe.id === entry.wordId && maybe._srsRequeue) {
+        ui.fcWords.splice(entry.requeuedAtIndex, 1);
+      } else {
+        for (let i = ui.fcWords.length - 1; i > entry.prevIndex; i--) {
+          if (ui.fcWords[i]?.id === entry.wordId && ui.fcWords[i]?._srsRequeue) {
+            ui.fcWords.splice(i, 1);
+            break;
+          }
+        }
+      }
+    }
+
+    if (entry.snapshot && typeof Store.restoreVocabSnapshot === 'function') {
+      Store.restoreVocabSnapshot(entry.snapshot);
+    }
+
+    ui.fcIndex = Math.max(0, Math.min(entry.prevIndex, Math.max(0, ui.fcWords.length - 1)));
+    ui.fcFlipped = true;
+    ui.fcMicResult = null;
+    ui.fcFamilyPreview = null;
+    ui.srsSessionDoneCount = entry.prevSessionDoneCount;
+    ui.srsRequeueCount = entry.prevRequeueCount;
+    render();
+    showToast('Đã hoàn tác lượt chấm vừa rồi.');
+    return true;
+  }
+
   function flipActiveFlashcard(nextState) {
     ui.fcFlipped = typeof nextState === 'boolean' ? nextState : !ui.fcFlipped;
     ui.fcFamilyPreview = null;
@@ -1507,6 +1697,19 @@
       flipEl.setAttribute('aria-pressed', String(ui.fcFlipped));
       const card = ui.fcWords[ui.fcIndex];
       if (ui.fcFlipped && card) ensureCardExamples(card);
+      if (isActiveSrsMode() && card) {
+        const srsSlot = document.getElementById('srs-action-slot');
+        if (srsSlot) srsSlot.innerHTML = renderSrsActionBarHtml(card);
+        const promptMode = getSrsPromptMode();
+        const audioWrap = document.getElementById('srs-audio-slot-wrap');
+        if (audioWrap && promptMode === 'audio') {
+          audioWrap.hidden = !ui.fcFlipped;
+          if (ui.fcFlipped) syncAudioStatusBanners();
+        }
+        if (ui.fcFlipped && promptMode === 'vi-en') {
+          speakUS(card.word, { pos: card.pos || '', ipa: card.ipaUS || card.ipa || '' });
+        }
+      }
     } else {
       render();
     }
@@ -1515,6 +1718,30 @@
   // Mic-First 3D Flip Flashcard Carousel
   function renderInlineFlashcard(setObj, isSrsMode) {
     if (!ui.fcWords.length || ui.fcIndex >= ui.fcWords.length) {
+      if (isSrsMode) {
+        const scopeWords = setObj ? setObj.words : Store.getAllWords();
+        const remDue = typeof Store.getSrsDueQueue === 'function'
+          ? Store.getSrsDueQueue(scopeWords, 20)
+          : { items: [], totalDue: 0 };
+        const canUndo = ui.srsUndoStack.length > 0;
+        return `
+          <div class="empty-state srs-complete-card" style="margin-bottom: var(--space-5);">
+            <h2>Hoàn thành lượt ôn SRS!</h2>
+            <div class="srs-summary-stats">
+              <span class="badge badge-success">Đã chấm ${ui.srsSessionDoneCount} lượt</span>
+              ${ui.srsRequeueCount > 0 ? `<span class="badge badge-warm">${ui.srsRequeueCount} lần ôn lại (Again)</span>` : ''}
+              ${remDue.totalDue > 0 ? `<span class="badge badge-primary">Còn ${remDue.totalDue} thẻ đến hạn</span>` : `<span class="badge badge-success">Hết thẻ đến hạn hôm nay</span>`}
+            </div>
+            ${renderSrsForecastChartHtml()}
+            <div class="srs-complete-actions">
+              <button class="btn btn-primary" type="button" data-action="fc-restart">
+                ${remDue.totalDue > 0 ? `Ôn tiếp lượt mới (còn ${remDue.totalDue} thẻ)` : 'Học thêm lượt mới'}
+              </button>
+              ${canUndo ? `<button class="btn btn-secondary btn-sm" type="button" data-action="srs-undo">↶ Hoàn tác lượt cuối</button>` : ''}
+            </div>
+          </div>
+        `;
+      }
       return `
         <div class="empty-state" style="margin-bottom: var(--space-5);">
           <h2>Hoàn thành phiên ôn Flashcard!</h2>
@@ -1531,6 +1758,10 @@
     const statusBadge = !rec ? '<span class="badge badge-neutral">Chưa học</span>'
       : isMastered ? '<span class="badge badge-success">Đã thuộc</span>'
       : '<span class="badge badge-warm">Đang học</span>';
+    const requeueBadge = (isSrsMode && card._srsRequeue)
+      ? '<span class="badge badge-danger srs-requeue-badge">Ôn lại trong phiên</span>'
+      : '';
+    const promptMode = isSrsMode ? getSrsPromptMode() : 'en-vi';
 
     const familyPeers = (card.familyIds || []).map(fid => getWordById(fid)).filter(Boolean);
     const collocs = Array.isArray(card.collocations) ? card.collocations : [];
@@ -1540,6 +1771,20 @@
     if (ui.fcFlipped) {
       setTimeout(() => ensureCardExamples(card), 0);
     }
+
+    const micBtnHtml = `
+      <div class="fc-mic-row">
+        ${ui.fcRecording ? `
+          <button class="mic-btn recording" type="button" data-action="stop-mic-now">
+            ${SVG.stop} Dừng &amp; Chấm
+          </button>
+        ` : `
+          <button class="mic-btn" type="button" data-action="fc-mic" data-word="${esc(card.word)}" data-id="${esc(card.id)}" ${!micSupported || ui.fcGrading ? 'disabled' : ''}>
+            ${SVG.mic} ${ui.fcGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Đọc & chấm'}
+          </button>
+        `}
+      </div>
+    `;
 
     const micHtml = ui.fcRecording
       ? renderLiveMicMeter(`Đang nghe “${card.word}”... bấm "Dừng & Chấm"`)
@@ -1577,95 +1822,148 @@
       </div>
     ` : '';
 
+    const srsModeBarHtml = isSrsMode ? `
+      <div class="srs-mode-bar" role="group" aria-label="Chọn chiều ôn SRS">
+        <span class="srs-mode-label">Chiều ôn:</span>
+        <div class="srs-mode-pills">
+          <button class="srs-mode-btn ${promptMode === 'en-vi' ? 'is-active' : ''}" type="button" data-action="srs-prompt-mode" data-mode="en-vi" aria-pressed="${promptMode === 'en-vi'}">Anh → Việt</button>
+          <button class="srs-mode-btn ${promptMode === 'vi-en' ? 'is-active' : ''}" type="button" data-action="srs-prompt-mode" data-mode="vi-en" aria-pressed="${promptMode === 'vi-en'}">Việt → Anh</button>
+          <button class="srs-mode-btn ${promptMode === 'audio' ? 'is-active' : ''}" type="button" data-action="srs-prompt-mode" data-mode="audio" aria-pressed="${promptMode === 'audio'}">Chỉ nghe</button>
+        </div>
+      </div>
+    ` : '';
+
+    let frontBodyHtml = '';
+    let backBodyHtml = '';
+    let frontHint = isSrsMode ? 'Nhấp / Space để hiện đáp án' : 'Nhấp / Space để lật • ← / → chuyển thẻ';
+
+    if (isSrsMode && promptMode === 'vi-en') {
+      frontBodyHtml = `
+        <div class="fc-word-wrap srs-vi-prompt">
+          <span class="badge badge-neutral">(${esc(card.pos)})</span>
+          <p class="fc-meaning srs-prompt-meaning">${esc(card.meaning)}</p>
+        </div>
+      `;
+      frontHint = 'Tự nhớ từ tiếng Anh rồi nhấn Hiện đáp án (Space)';
+      backBodyHtml = `
+        <div class="fc-back-body srs-reveal-back">
+          <h2 class="fc-word srs-back-word">${esc(card.word)} <span class="fc-pos">(${esc(card.pos)})</span></h2>
+          ${renderDualIpaRows(card, { centered: true, inline: true, compact: true })}
+          ${micBtnHtml}
+          <div id="fc-back-examples" data-word-id="${esc(card.id)}">
+            ${renderBackExamplesInner(card)}
+          </div>
+        </div>
+      `;
+    } else if (isSrsMode && promptMode === 'audio') {
+      frontBodyHtml = `
+        <div class="fc-word-wrap srs-audio-prompt">
+          <p class="srs-audio-caption">Nghe phát âm và nhớ lại từ tiếng Anh + nghĩa tiếng Việt</p>
+          <div class="srs-audio-btns">
+            <button class="btn btn-primary btn-sm" type="button" data-action="speak-accent" data-accent="en-US" data-text="${esc(card.word)}" data-pos="${esc(card.pos)}" data-ipa="${esc(card.ipaUS || card.ipa)}">${SVG.speaker} Nghe US</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-action="speak-accent" data-accent="en-GB" data-text="${esc(card.word)}" data-pos="${esc(card.pos)}" data-ipa="${esc(card.ipaUK || card.ipa)}">${SVG.speaker} Nghe UK</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-action="speak-slow" data-text="${esc(card.word)}" data-pos="${esc(card.pos)}" data-ipa="${esc(card.ipa)}">Chậm (0.75x)</button>
+          </div>
+        </div>
+      `;
+      frontHint = 'Nghe xong nhấn Hiện đáp án (Space)';
+      backBodyHtml = `
+        <div class="fc-back-body srs-reveal-back">
+          <h2 class="fc-word srs-back-word">${esc(card.word)} <span class="fc-pos">(${esc(card.pos)})</span></h2>
+          ${renderDualIpaRows(card, { centered: true, inline: true, compact: true })}
+          <p class="fc-meaning">${esc(card.meaning)}</p>
+          ${micBtnHtml}
+          <div id="fc-back-examples" data-word-id="${esc(card.id)}">
+            ${renderBackExamplesInner(card)}
+          </div>
+        </div>
+      `;
+    } else {
+      frontBodyHtml = `
+        <div class="fc-word-wrap">
+          <h2 class="fc-word">${esc(card.word)} <span class="fc-pos">(${esc(card.pos)})</span></h2>
+          ${renderDualIpaRows(card, { centered: true, inline: true })}
+          ${micBtnHtml}
+        </div>
+        ${(collocs.length || familyPeers.length) ? `
+          <div class="fc-enrichment">
+            ${collocs.length ? `
+              <div class="fc-enrich-row">
+                <span class="fc-enrich-label">Collocation / Paraphrase:</span>
+                ${collocs.map(c => `<span class="badge badge-primary">${esc(c)}</span>`).join('')}
+              </div>
+            ` : ''}
+            ${familyPeers.length ? `
+              <div class="fc-enrich-row">
+                <span class="fc-enrich-label">Word Family:</span>
+                ${familyPeers.map(peer => `
+                  <button type="button" class="fc-family-chip" data-action="preview-family" data-id="${peer.id}">
+                    ${esc(peer.word)} (${esc(peer.pos)})
+                  </button>
+                `).join('')}
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
+      `;
+      backBodyHtml = `
+        <div class="fc-back-body">
+          <p class="fc-meaning">${esc(card.meaning)}</p>
+          <div id="fc-back-examples" data-word-id="${esc(card.id)}">
+            ${renderBackExamplesInner(card)}
+          </div>
+        </div>
+      `;
+    }
+
+    const hideAudioBeforeFlip = isSrsMode && promptMode === 'audio' && !ui.fcFlipped;
+
     return `
       <section class="flashcard-stage" aria-label="Thẻ ghi nhớ Flashcard">
         ${(ui.fcRecording || ui.fcGrading || ui.phonemeModelStatus?.state === 'loading' || ui.phonemeModelStatus?.state === 'error') ? renderAiEngineSlot() : ''}
+        ${srsModeBarHtml}
         <div class="fc-flip-scene">
           <div id="fc-flip-card" class="flashcard fc-flip-card ${ui.fcFlipped ? 'is-flipped' : ''}" data-action="fc-flip" tabindex="0" role="button" aria-pressed="${ui.fcFlipped}" aria-label="Nhấp hoặc nhấn Space để lật thẻ">
-            <!-- FRONT FACE: Word, IPA, Mic, Collocation/Paraphrase, Word Family -->
+            <!-- FRONT FACE -->
             <div class="fc-face fc-face-front">
               <div class="fc-top">
                 <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
                   ${isSrsMode ? `<span class="badge badge-primary">SRS · ${ui.fcIndex + 1}/${ui.fcWords.length}</span>` : `<span class="badge badge-primary">${esc(card.topicVi || setObj?.title || '')}</span>`}
                   ${statusBadge}
+                  ${requeueBadge}
                 </div>
                 ${cardActionsHtml}
               </div>
 
-              <div class="fc-word-wrap">
-                <h2 class="fc-word">${esc(card.word)} <span class="fc-pos">(${esc(card.pos)})</span></h2>
-                ${renderDualIpaRows(card, { centered: true, inline: true })}
+              ${frontBodyHtml}
 
-                <div class="fc-mic-row">
-                  ${ui.fcRecording ? `
-                    <button class="mic-btn recording" type="button" data-action="stop-mic-now">
-                      ${SVG.stop} Dừng &amp; Chấm
-                    </button>
-                  ` : `
-                    <button class="mic-btn" type="button" data-action="fc-mic" data-word="${esc(card.word)}" data-id="${esc(card.id)}" ${!micSupported || ui.fcGrading ? 'disabled' : ''}>
-                      ${SVG.mic} ${ui.fcGrading ? `<span data-live-grading-status>${esc(getLiveGradingStatusText())}</span>` : 'Đọc & chấm'}
-                    </button>
-                  `}
-                </div>
-              </div>
-
-              ${(collocs.length || familyPeers.length) ? `
-                <div class="fc-enrichment">
-                  ${collocs.length ? `
-                    <div class="fc-enrich-row">
-                      <span class="fc-enrich-label">Collocation / Paraphrase:</span>
-                      ${collocs.map(c => `<span class="badge badge-primary">${esc(c)}</span>`).join('')}
-                    </div>
-                  ` : ''}
-                  ${familyPeers.length ? `
-                    <div class="fc-enrich-row">
-                      <span class="fc-enrich-label">Word Family:</span>
-                      ${familyPeers.map(peer => `
-                        <button type="button" class="fc-family-chip" data-action="preview-family" data-id="${peer.id}">
-                          ${esc(peer.word)} (${esc(peer.pos)})
-                        </button>
-                      `).join('')}
-                    </div>
-                  ` : ''}
-                </div>
-              ` : ''}
-
-              <p class="fc-hint">${isSrsMode ? 'Nhấp / Space để lật • Phím 1–4 chấm' : 'Nhấp / Space để lật • ← / → chuyển thẻ'}</p>
+              <p class="fc-hint">${frontHint}</p>
             </div>
 
-            <!-- BACK FACE: Meanings + 1-2 English Examples & Vietnamese Translations -->
+            <!-- BACK FACE -->
             <div class="fc-face fc-face-back">
               <div class="fc-top">
                 <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
                   <strong>${esc(card.word)}</strong>
                   <span class="badge badge-neutral">(${esc(card.pos)})</span>
+                  ${requeueBadge}
                 </div>
                 ${cardActionsHtml}
               </div>
 
-              <div class="fc-back-body">
-                <p class="fc-meaning">${esc(card.meaning)}</p>
-                <div id="fc-back-examples" data-word-id="${esc(card.id)}">
-                  ${renderBackExamplesInner(card)}
-                </div>
-              </div>
+              ${backBodyHtml}
 
-              <p class="fc-hint">Nhấp / Space để quay lại mặt trước</p>
+              <p class="fc-hint">${isSrsMode ? 'Chọn 1–4 bên dưới để chấm mức nhớ • Space lật lại' : 'Nhấp / Space để quay lại mặt trước'}</p>
             </div>
           </div>
         </div>
 
         <div class="fc-below-card">${micHtml}${familyPreviewHtml}</div>
 
-        ${renderAudioStatusSlot()}
+        <div id="srs-audio-slot-wrap" ${hideAudioBeforeFlip ? 'hidden' : ''}>${renderAudioStatusSlot()}</div>
 
         ${isSrsMode ? `
-          <div class="srs-grid-4">
-            <button class="srs-btn again" type="button" data-action="fc-rate" data-quality="again"><strong>1. Again</strong><span>5 phút</span></button>
-            <button class="srs-btn hard" type="button" data-action="fc-rate" data-quality="hard"><strong>2. Hard</strong><span>12 giờ</span></button>
-            <button class="srs-btn good" type="button" data-action="fc-rate" data-quality="good"><strong>3. Good</strong><span>1–4 ngày</span></button>
-            <button class="srs-btn easy" type="button" data-action="fc-rate" data-quality="easy"><strong>4. Easy</strong><span>4+ ngày</span></button>
-          </div>
+          <div id="srs-action-slot">${renderSrsActionBarHtml(card)}</div>
         ` : `
           <div class="fc-pager">
             <button class="btn btn-secondary btn-sm" type="button" data-action="fc-autoplay">
@@ -4155,32 +4453,37 @@
      7. GLOBAL SPACED REPETITION (FREE SRS QUEUE)
      ======================================================================== */
   function initGlobalSRS(opts = {}) {
+    resetSrsSessionMeta();
     const st = Store.getState().vocab;
-    const now = Date.now();
     const all = Store.getAllWords();
-    const due = all.filter(w => st[w.id] && st[w.id].dueAt > 0 && st[w.id].dueAt <= now);
-    ui.fcWords = due.length ? due : all.filter(w => !st[w.id]).slice(0, 15);
+    const dueRes = typeof Store.getSrsDueQueue === 'function' ? Store.getSrsDueQueue(all, 20) : { items: [], totalDue: 0 };
+    ui.srsTotalDue = dueRes.totalDue;
+    const picked = dueRes.items.length ? dueRes.items : all.filter(w => !st[w.id]).slice(0, 15);
+    ui.fcWords = picked.map(w => Object.assign({}, w));
     ui.fcIndex = 0;
     ui.fcFlipped = false;
     ui.fcMicResult = null;
     ui.fcRecording = false;
     ui.fcGrading = false;
     ui.fcFamilyPreview = null;
-    const firstSrs = ui.fcWords[0];
-    if (firstSrs && opts.autoSpeak !== false) {
-      speakUS(firstSrs.word, { pos: firstSrs.pos || '', ipa: firstSrs.ipaUS || firstSrs.ipa || '' });
+    if (opts.autoSpeak !== false) {
+      autoSpeakSrsCardFront(ui.fcWords[0]);
     }
   }
 
   function renderGlobalSRS() {
     const stats = Store.getStats();
+    const batchCount = ui.fcWords.filter(w => !w._srsRequeue).length;
+    const headerBadge = stats.dueCount > 0 || ui.srsTotalDue > 0
+      ? `Lượt này ${batchCount} thẻ • Tổng ${stats.dueCount} thẻ đến hạn`
+      : `Học trước ${batchCount} từ mới`;
     viewRoot.innerHTML = `
       <header class="page-header">
         <div>
           <h1>Ôn tập ngắt quãng (Spaced Repetition)</h1>
           <p class="page-subtitle">Lặp lại ngắt quãng 4 mức (Again / Hard / Good / Easy).</p>
         </div>
-        <span class="badge badge-primary">${stats.dueCount > 0 ? `${stats.dueCount} thẻ đến hạn` : `Học trước ${ui.fcWords.length} từ mới`}</span>
+        <span class="badge badge-primary">${esc(headerBadge)}</span>
       </header>
 
       ${renderInlineFlashcard(null, true)}
@@ -4964,20 +5267,30 @@
       }
       return;
     }
-    if (act === 'fc-rate') {
-      const card = ui.fcWords[ui.fcIndex];
-      if (card) {
+    if (act === 'srs-reveal') {
+      flipActiveFlashcard(true);
+      return;
+    }
+    if (act === 'srs-undo') {
+      undoLastSrsRating();
+      return;
+    }
+    if (act === 'srs-prompt-mode') {
+      const nextMode = btn.dataset.mode;
+      if (['en-vi', 'vi-en', 'audio'].includes(nextMode)) {
         stopAnyActiveMic();
         clearAudioStatus();
-        Store.reviewVocab(card.id, btn.dataset.quality);
-        ui.fcIndex++;
+        Store.updateSettings({ srsPromptMode: nextMode });
         ui.fcFlipped = false;
         ui.fcMicResult = null;
         ui.fcFamilyPreview = null;
         render();
-        const nextCard = ui.fcWords[ui.fcIndex];
-        if (nextCard) speakUS(nextCard.word, { pos: nextCard.pos || '', ipa: nextCard.ipaUS || nextCard.ipa || '' });
+        autoSpeakSrsCardFront(ui.fcWords[ui.fcIndex]);
       }
+      return;
+    }
+    if (act === 'fc-rate') {
+      rateCurrentSrsCard(btn.dataset.quality);
       return;
     }
     if (act === 'fc-restart') {
@@ -6099,6 +6412,14 @@
     const inFlashcard = (ui.view === 'set' && (ui.setMode === 'overview' || ui.setMode === 'srs')) || ui.view === 'srs';
     if (!inFlashcard) return;
 
+    if (isActiveSrsMode() && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+      if (ui.srsUndoStack.length > 0) {
+        e.preventDefault();
+        undoLastSrsRating();
+      }
+      return;
+    }
+
     const isInteractiveEl = Boolean(activeEl && ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A', 'AUDIO'].includes(activeEl.tagName));
     const isFlashcardSurface = Boolean(activeEl && activeEl.classList.contains('flashcard'));
 
@@ -6120,21 +6441,10 @@
         const c = ui.fcWords[ui.fcIndex];
         if (c) speakUS(c.word, { pos: c.pos || '', ipa: c.ipaUS || c.ipa || '' });
       }
-    } else if ((ui.setMode === 'srs' || ui.view === 'srs') && ['1', '2', '3', '4'].includes(e.key)) {
+    } else if (isActiveSrsMode() && ['1', '2', '3', '4'].includes(e.key)) {
+      if (!ui.fcFlipped) return;
       const map = { '1': 'again', '2': 'hard', '3': 'good', '4': 'easy' };
-      const card = ui.fcWords[ui.fcIndex];
-      if (card) {
-        stopAnyActiveMic();
-        clearAudioStatus();
-        Store.reviewVocab(card.id, map[e.key]);
-        ui.fcIndex++;
-        ui.fcFlipped = false;
-        ui.fcMicResult = null;
-        ui.fcFamilyPreview = null;
-        render();
-        const nextCard = ui.fcWords[ui.fcIndex];
-        if (nextCard) speakUS(nextCard.word, { pos: nextCard.pos || '', ipa: nextCard.ipaUS || nextCard.ipa || '' });
-      }
+      rateCurrentSrsCard(map[e.key]);
     }
   });
 
@@ -6183,9 +6493,10 @@
         ui.customSpkRecording || ui.customSpkGrading
       );
       const isDashLive = ui.view === 'set' && ui.setMode === 'dash' && ui.dashActive && !ui.dashOver;
+      const isSrsInProgress = isActiveSrsMode() && (ui.fcIndex > 0 || ui.fcFlipped || ui.srsUndoStack.length > 0 || ui.srsSessionDoneCount > 0);
       if (hasRemoteUpdate && ['home', 'settings', 'mysets', 'srs', 'trouble', 'set'].includes(ui.view)) {
-        if (!isTyping && !isMicBusy && !isDashLive) {
-          if (ui.view === 'srs' && ui.fcIndex === 0 && !ui.fcFlipped) {
+        if (!isTyping && !isMicBusy && !isDashLive && !isSrsInProgress) {
+          if (ui.view === 'srs' && ui.fcIndex === 0 && !ui.fcFlipped && !ui.srsUndoStack.length) {
             initGlobalSRS({ autoSpeak: false });
           } else if (ui.view === 'trouble' && ui.troubleIndex === 0 && ui.troubleSelected === null && !ui.troubleResult) {
             initTroubleSession();
