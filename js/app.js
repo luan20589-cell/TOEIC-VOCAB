@@ -33,11 +33,19 @@
   const ui = {
     view: 'home',          // home | set | dictionary | speaking-studio | mysets | srs | pairs | trouble | settings
     activeSetId: null,
-    setMode: 'overview',   // overview | srs | context | learn | match | dictation | speaking | grammar | reading | dash | all-in-one
+    setMode: 'overview',   // overview | srs | context | learn | match | dictation | speaking | grammar | dash | all-in-one
+    fromGlobalSrs: false,
     homeSearch: '',
     homeCategory: 'all',
 
     // Flashcard carousel (overview / srs)
+    fcScope: 'today',      // today | all
+    fcBatchDone: false,
+    fcSessionRatedCount: 0,
+    fcSessionLearningCount: 0,
+    fcSessionMasteredCount: 0,
+    fcUndoStack: [],
+    batchPoolScope: 'today',
     fcWords: [],
     fcIndex: 0,
     fcFlipped: false,
@@ -676,12 +684,6 @@
     }
     if (wordId) {
       const score = Number(report.overallScore) || 0;
-      if (opts.reviewVocab && typeof Store.reviewVocab === 'function') {
-        Store.reviewVocab(wordId, score >= (opts.reviewGoodThreshold || 82) ? 'good' : 'hard', {
-          skipTrouble: true,
-          preserveMastered: true
-        });
-      }
       const passThreshold = typeof opts.resolveThreshold === 'number' ? opts.resolveThreshold : 85;
       if (score < 70 && typeof Store.recordTrouble === 'function') {
         Store.recordTrouble(wordId, 'speaking');
@@ -986,7 +988,8 @@
     clearDashTimer();
     ui.spkTipPhoneme = null;
     ui.spkTipCardId = '';
-    if (view !== 'srs') resetSrsSessionMeta();
+    ui.fromGlobalSrs = false;
+    resetSrsSessionMeta();
     ui.view = view;
     if (view === 'srs') initGlobalSRS();
     if (view === 'trouble') initTroubleSession();
@@ -997,7 +1000,7 @@
     window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
-  function openSet(setId, mode = 'overview') {
+  function openSet(setId, mode = 'overview', opts = {}) {
     const setObj = Store.getSetById(setId);
     if (!setObj) return;
     flushDashScoreIfActive();
@@ -1009,15 +1012,11 @@
     clearDashTimer();
     ui.view = 'set';
     ui.activeSetId = setId;
+    ui.fromGlobalSrs = Boolean(opts && opts.fromGlobalSrs);
     if (/^set-\d+$/.test(setId)) { try { localStorage.setItem('toeic:lastSetId', setId); } catch (_) {} }
     ui.setMode = mode;
-    ui.fcWords = [...setObj.words];
-    ui.fcIndex = 0;
-    ui.fcFlipped = false;
-    ui.fcMicResult = null;
-    ui.fcRecording = false;
-    ui.fcGrading = false;
-    ui.fcFamilyPreview = null;
+    const batch = typeof Store.getDailyBatch === 'function' ? Store.getDailyBatch(setObj) : { words: setObj.words || [] };
+    ui.fcScope = batch.words.length > 0 ? 'today' : 'all';
     ui.listFilter = 'all';
     ui.listSort = 'original';
     ui.listSearch = '';
@@ -1029,12 +1028,9 @@
     ui.spkTipPhoneme = null;
     ui.spkTipCardId = '';
     resetSrsSessionMeta();
-    if (mode !== 'overview') initSetMode(setObj, mode);
+    resetOverviewSessionMeta();
+    initSetMode(setObj, mode);
     render();
-    if (mode === 'overview' && ui.fcWords[0]) {
-      const firstFc = ui.fcWords[0];
-      speakUS(firstFc.word, { pos: firstFc.pos || '', ipa: firstFc.ipaUS || firstFc.ipa || '' });
-    }
     window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
@@ -1044,13 +1040,21 @@
   }
 
   function isActiveSrsMode() {
-    return ui.view === 'srs' || (ui.view === 'set' && ui.setMode === 'srs');
+    return ui.view === 'set' && ui.setMode === 'srs';
   }
 
   function resetSrsSessionMeta() {
     ui.srsUndoStack = [];
     ui.srsSessionDoneCount = 0;
     ui.srsRequeueCount = 0;
+  }
+
+  function resetOverviewSessionMeta() {
+    ui.fcUndoStack = [];
+    ui.fcBatchDone = false;
+    ui.fcSessionRatedCount = 0;
+    ui.fcSessionLearningCount = 0;
+    ui.fcSessionMasteredCount = 0;
   }
 
   function autoSpeakSrsCardFront(card) {
@@ -1064,17 +1068,36 @@
     return speakEntry(word, Object.assign({}, opts, { accent: 'en-US' }));
   }
 
-  function getMasteredWordsForSet(setObj) {
+  function getLearningWordsForSet(setObj) {
     const words = setObj && Array.isArray(setObj.words) ? setObj.words : [];
     const vocabMap = Store.getState().vocab || {};
-    return words.filter(w => w && vocabMap[w.id]?.status === 'mastered');
+    return words.filter(w => w && vocabMap[w.id]?.status === 'learning');
   }
 
-  function renderNeedMasteredEmpty() {
+  function getDailyBatchPoolForSet(setObj) {
+    const allTopicWords = setObj && Array.isArray(setObj.words) ? setObj.words : [];
+    const batch = typeof Store.getDailyBatch === 'function' ? Store.getDailyBatch(setObj) : { words: allTopicWords, remainingUnstudied: 0 };
+    if (batch.words.length > 0) {
+      return { words: batch.words.map(w => Object.assign({}, w)), scope: 'today', batch };
+    }
+    return { words: allTopicWords.map(w => Object.assign({}, w)), scope: 'all', batch };
+  }
+
+  function getOverviewWordsForSet(setObj) {
+    const allTopicWords = setObj && Array.isArray(setObj.words) ? setObj.words : [];
+    const batch = typeof Store.getDailyBatch === 'function' ? Store.getDailyBatch(setObj) : { words: allTopicWords, remainingUnstudied: 0 };
+    if (ui.fcScope === 'today' && batch.words.length > 0) {
+      return { words: batch.words.map(w => Object.assign({}, w)), scope: 'today', batch };
+    }
+    if (batch.words.length === 0) ui.fcScope = 'all';
+    return { words: allTopicWords.map(w => Object.assign({}, w)), scope: 'all', batch };
+  }
+
+  function renderNeedLearningEmpty() {
     return `
       <div class="empty-state">
-        <h2>Hãy đánh dấu đã thuộc ít nhất 1 từ</h2>
-        <p>Chế độ này chỉ ôn các từ bạn đã đánh dấu <strong>Đã thuộc</strong> trong chủ đề.</p>
+        <h2>Chưa có từ nào ở 4 mức chưa thuộc</h2>
+        <p>Chế độ này chỉ luyện các từ bạn đang học ở 4 mức chưa thuộc (<strong>Again / Hard / Good / Easy</strong>) trong chủ đề.</p>
         <button class="btn btn-primary" type="button" data-action="set-mode" data-mode="overview">Về Flashcard &amp; Từ</button>
       </div>
     `;
@@ -1097,47 +1120,94 @@
 
     if (mode === 'overview') {
       resetSrsSessionMeta();
-      ui.fcWords = [...allTopicWords];
-      ui.fcIndex = Math.min(ui.fcIndex, Math.max(0, ui.fcWords.length - 1));
-      ui.fcFlipped = false;
-      ui.fcMicResult = null;
-      ui.fcFamilyPreview = null;
-      const firstFc = ui.fcWords[ui.fcIndex];
-      if (firstFc) speakUS(firstFc.word, { pos: firstFc.pos || '', ipa: firstFc.ipaUS || firstFc.ipa || '' });
-      return;
-    }
-
-    if (mode === 'srs') {
-      resetSrsSessionMeta();
-      const st = Store.getState().vocab;
-      const dueRes = Store.getSrsDueQueue ? Store.getSrsDueQueue(allTopicWords, 20) : { items: [], totalDue: 0 };
-      ui.srsTotalDue = dueRes.totalDue;
-      let queue = dueRes.items;
-      if (!queue.length) {
-        const unstudied = allTopicWords.filter(w => !st[w.id]);
-        queue = unstudied.length ? unstudied.slice(0, 20) : allTopicWords.slice(0, 20);
-      }
-      ui.fcWords = queue.map(w => Object.assign({}, w));
+      resetOverviewSessionMeta();
+      const overviewPool = getOverviewWordsForSet(setObj);
+      ui.fcWords = overviewPool.words;
       ui.fcIndex = 0;
       ui.fcFlipped = false;
       ui.fcMicResult = null;
       ui.fcRecording = false;
       ui.fcGrading = false;
       ui.fcFamilyPreview = null;
-      autoSpeakSrsCardFront(ui.fcWords[0]);
+      ui.listMicWordId = null;
+      ui.listMicResult = null;
+      ui.listMicRecording = false;
+      ui.listMicGrading = false;
+      const firstFc = ui.fcWords[0];
+      if (firstFc) speakUS(firstFc.word, { pos: firstFc.pos || '', ipa: firstFc.ipaUS || firstFc.ipa || '' });
       return;
     }
 
-    // Modes below apply ONLY to mastered words inside the topic
-    const masteredWords = getMasteredWordsForSet(setObj);
-    if (!masteredWords.length) {
+    if (mode === 'srs') {
+      resetSrsSessionMeta();
+      const dueRes = Store.getSrsDueQueue ? Store.getSrsDueQueue(allTopicWords, 20) : { items: [], totalDue: 0 };
+      ui.srsTotalDue = dueRes.totalDue;
+      ui.fcWords = dueRes.items.map(w => Object.assign({}, w));
+      ui.fcIndex = 0;
+      ui.fcFlipped = false;
+      ui.fcMicResult = null;
+      ui.fcRecording = false;
+      ui.fcGrading = false;
+      ui.fcFamilyPreview = null;
+      if (ui.fcWords[0]) autoSpeakSrsCardFront(ui.fcWords[0]);
+      return;
+    }
+
+    // 3 modes (Dictation, Speaking IPA, Grammar) use today's locked batch (fallback full topic if empty)
+    if (mode === 'dictation' || mode === 'speaking' || mode === 'grammar') {
+      const pool = getDailyBatchPoolForSet(setObj);
+      ui.batchPoolScope = pool.scope;
+      const batchWords = pool.words;
+      if (mode === 'dictation') {
+        ui.dictItems = shuffleArr(batchWords);
+        ui.dictIndex = 0;
+        ui.dictInput = '';
+        ui.dictResult = null;
+        ui.dictScore = 0;
+        ui.dictHintCount = 0;
+        const firstDict = ui.dictItems[0];
+        if (firstDict) speakUS(firstDict.word, { pos: firstDict.pos || '', ipa: firstDict.ipaUS || firstDict.ipa || '' });
+      } else if (mode === 'speaking') {
+        ui.spkItems = shuffleArr(batchWords);
+        ui.spkIndex = 0;
+        ui.spkStage = 'word';
+        ui.spkResult = null;
+        ui.spkResolved = null;
+        const firstSpk = ui.spkItems[0];
+        if (firstSpk) {
+          AI.resolvePhraseIPA(firstSpk.word, firstSpk.ipa, { allowApiLookup: false }).then(r => {
+            if (ui.setMode === 'speaking' && ui.spkItems[ui.spkIndex]?.id === firstSpk.id && ui.spkStage === 'word') {
+              ui.spkResolved = r;
+              render();
+            }
+          });
+        }
+      } else if (mode === 'grammar') {
+        ui.grmItems = shuffleArr(batchWords);
+        ui.grmIndex = 0;
+        ui.grmInput = '';
+        ui.grmResult = null;
+        ui.grmBusy = false;
+        ui.grmMicRecording = false;
+        ui.grmMicGrading = false;
+        ui.grmPronResult = null;
+        ui.grmPronTarget = '';
+        ui.grmCorrectedRecording = false;
+        ui.grmCorrectedGrading = false;
+        ui.grmCorrectedPronResult = null;
+        ui.grmGraded = false;
+        ui.grmLastGradedText = '';
+      }
+      return;
+    }
+
+    // 5 modes (Learn, Context, Match, Word Dash, All-in-One) apply ONLY to learning words (4 unmastered SRS levels)
+    const learningWords = getLearningWordsForSet(setObj);
+    if (!learningWords.length) {
       ui.ctxItems = [];
       ui.learnItems = [];
       ui.matchEnTiles = [];
       ui.matchViTiles = [];
-      ui.dictItems = [];
-      ui.spkItems = [];
-      ui.grmItems = [];
       ui.aioWords = [];
       ui.aioCurrentWord = null;
       startDashGame([]);
@@ -1145,56 +1215,17 @@
     }
 
     if (mode === 'context') {
-      initContextSession(masteredWords, ui.ctxTab, false, allTopicWords);
+      initContextSession(learningWords, ui.ctxTab, false, allTopicWords);
     } else if (mode === 'learn') {
-      startLearnSession(masteredWords, allTopicWords);
+      startLearnSession(learningWords, allTopicWords);
       const firstLearn = ui.learnItems[0]?.target;
       if (firstLearn && ui.learnAutoPlay) speakUS(firstLearn.word, { pos: firstLearn.pos || '', ipa: firstLearn.ipaUS || firstLearn.ipa || '' });
     } else if (mode === 'match') {
-      initMatchGame(masteredWords);
-    } else if (mode === 'dictation') {
-      ui.dictItems = shuffleArr(masteredWords).slice(0, Math.min(12, masteredWords.length));
-      ui.dictIndex = 0;
-      ui.dictInput = '';
-      ui.dictResult = null;
-      ui.dictScore = 0;
-      ui.dictHintCount = 0;
-      const firstDict = ui.dictItems[0];
-      if (firstDict) speakUS(firstDict.word, { pos: firstDict.pos || '', ipa: firstDict.ipaUS || firstDict.ipa || '' });
-    } else if (mode === 'speaking') {
-      ui.spkItems = shuffleArr(masteredWords).slice(0, Math.min(10, masteredWords.length));
-      ui.spkIndex = 0;
-      ui.spkStage = 'word';
-      ui.spkResult = null;
-      ui.spkResolved = null;
-      const firstSpk = ui.spkItems[0];
-      if (firstSpk) {
-        AI.resolvePhraseIPA(firstSpk.word, firstSpk.ipa, { allowApiLookup: false }).then(r => {
-          if (ui.setMode === 'speaking' && ui.spkItems[ui.spkIndex]?.id === firstSpk.id && ui.spkStage === 'word') {
-            ui.spkResolved = r;
-            render();
-          }
-        });
-      }
-    } else if (mode === 'grammar') {
-      ui.grmItems = shuffleArr(masteredWords).slice(0, Math.min(8, masteredWords.length));
-      ui.grmIndex = 0;
-      ui.grmInput = '';
-      ui.grmResult = null;
-      ui.grmBusy = false;
-      ui.grmMicRecording = false;
-      ui.grmMicGrading = false;
-      ui.grmPronResult = null;
-      ui.grmPronTarget = '';
-      ui.grmCorrectedRecording = false;
-      ui.grmCorrectedGrading = false;
-      ui.grmCorrectedPronResult = null;
-      ui.grmGraded = false;
-      ui.grmLastGradedText = '';
+      initMatchGame(learningWords);
     } else if (mode === 'all-in-one') {
-      initAllInOne(masteredWords);
+      initAllInOne(learningWords);
     } else if (mode === 'dash') {
-      startDashGame(masteredWords);
+      startDashGame(learningWords);
     }
   }
 
@@ -1374,7 +1405,7 @@
     const coreModes = [
       { id: 'overview', label: 'Flashcard & Từ' },
       { id: 'learn', label: 'Learn' },
-      { id: 'srs', label: 'SRS (4 mức)' },
+      { id: 'srs', label: 'SRS (5 mức)' },
       { id: 'context', label: 'Ngữ cảnh & Cụm từ' },
       { id: 'match', label: 'Match' }
     ];
@@ -1386,14 +1417,15 @@
       { id: 'all-in-one', label: 'All-in-One', badge: '∞' }
     ];
 
-    const needsMastered = ui.setMode !== 'overview' && ui.setMode !== 'srs';
-    const masteredCount = getMasteredWordsForSet(setObj).length;
+    const LEARNING_ONLY_MODES = ['learn', 'context', 'match', 'dash', 'all-in-one'];
+    const needsLearning = LEARNING_ONLY_MODES.includes(ui.setMode);
+    const learningCount = getLearningWordsForSet(setObj).length;
 
     let stageHtml = '';
     if (!setObj.words.length) {
       stageHtml = `<div class="empty-state"><h2>Chưa có từ nào trong bộ này</h2><p>Hãy gắn sao, lưu từ trong Từ điển hoặc luyện tập các chủ đề để thêm từ vào đây.</p></div>`;
-    } else if (needsMastered && masteredCount === 0) {
-      stageHtml = renderNeedMasteredEmpty();
+    } else if (needsLearning && learningCount === 0) {
+      stageHtml = renderNeedLearningEmpty();
     } else if (ui.setMode === 'overview') {
       stageHtml = renderInlineFlashcard(setObj, false) + renderSetWordList(setObj);
     } else if (ui.setMode === 'srs') {
@@ -1416,10 +1448,18 @@
       stageHtml = renderWordDashStage();
     }
 
+    const topBackAction = ui.fromGlobalSrs
+      ? 'go-view'
+      : (ui.setMode === 'overview' ? 'go-view' : 'set-mode');
+    const topBackTarget = ui.fromGlobalSrs ? 'srs' : backTarget;
+    const topBackLabel = ui.fromGlobalSrs
+      ? 'Quay lại Ôn SRS'
+      : (ui.setMode === 'overview' ? backLabel : 'Về Flashcard');
+
     viewRoot.innerHTML = `
       <div class="set-topbar">
-        <button class="btn btn-secondary btn-sm" type="button" data-action="${ui.setMode === 'overview' ? 'go-view' : 'set-mode'}" data-target="${backTarget}" data-mode="overview">
-          ${SVG.back} ${ui.setMode === 'overview' ? backLabel : 'Về Flashcard'}
+        <button class="btn btn-secondary btn-sm" type="button" data-action="${topBackAction}" data-target="${topBackTarget}" data-mode="overview">
+          ${SVG.back} ${topBackLabel}
         </button>
         <div class="set-topbar-title">
           <strong>${esc(setObj.title)}</strong>
@@ -1529,27 +1569,18 @@
     });
   }
 
-  function renderSrsActionBarHtml(card) {
+  function renderRatingBarHtml(card, isSrsMode) {
     if (!card) return '';
-    const canUndo = Array.isArray(ui.srsUndoStack) && ui.srsUndoStack.length > 0;
+    const stack = isSrsMode ? ui.srsUndoStack : ui.fcUndoStack;
+    const undoAction = isSrsMode ? 'srs-undo' : 'fc-undo';
+    const canUndo = Array.isArray(stack) && stack.length > 0;
     const undoBtnHtml = canUndo ? `
       <div class="srs-undo-row">
-        <button class="btn btn-ghost btn-sm srs-undo-btn" type="button" data-action="srs-undo" title="Hoàn tác lượt chấm gần nhất (Ctrl+Z)">
+        <button class="btn btn-ghost btn-sm srs-undo-btn" type="button" data-action="${undoAction}" title="Hoàn tác lượt chấm gần nhất (Ctrl+Z)">
           ↶ Hoàn tác <kbd>Ctrl+Z</kbd>
         </button>
       </div>
     ` : '';
-
-    if (!ui.fcFlipped) {
-      return `
-        <div class="srs-reveal-wrap">
-          <button class="btn btn-primary srs-reveal-btn" type="button" data-action="srs-reveal">
-            Hiện đáp án <kbd>Space</kbd>
-          </button>
-        </div>
-        ${undoBtnHtml}
-      `;
-    }
 
     const preview = typeof Store.previewSrsIntervals === 'function'
       ? Store.previewSrsIntervals(card.id)
@@ -1557,23 +1588,25 @@
           again: { label: '5 phút' },
           hard: { label: '12 giờ' },
           good: { label: '1 ngày' },
-          easy: { label: '4 ngày' }
+          easy: { label: '4 ngày' },
+          mastered: { label: 'Rút khỏi SRS' }
         };
 
     return `
-      <div class="srs-grid-4">
+      <div class="srs-grid-5">
         <button class="srs-btn again" type="button" data-action="fc-rate" data-quality="again"><strong>1. Again</strong><span>${esc(preview.again.label)}</span></button>
         <button class="srs-btn hard" type="button" data-action="fc-rate" data-quality="hard"><strong>2. Hard</strong><span>${esc(preview.hard.label)}</span></button>
         <button class="srs-btn good" type="button" data-action="fc-rate" data-quality="good"><strong>3. Good</strong><span>${esc(preview.good.label)}</span></button>
         <button class="srs-btn easy" type="button" data-action="fc-rate" data-quality="easy"><strong>4. Easy</strong><span>${esc(preview.easy.label)}</span></button>
+        <button class="srs-btn mastered" type="button" data-action="fc-rate" data-quality="mastered"><strong>5. Đã thuộc</strong><span>${esc(preview.mastered?.label || 'Rút khỏi SRS')}</span></button>
       </div>
       ${undoBtnHtml}
     `;
   }
 
-  function renderSrsForecastChartHtml() {
+  function renderSrsForecastChartHtml(scopeWords = null) {
     if (typeof Store.getSrsForecast !== 'function') return '';
-    const days = Store.getSrsForecast(7);
+    const days = Store.getSrsForecast(7, scopeWords);
     if (!days.length) return '';
     const maxCount = Math.max(1, ...days.map(d => d.count));
     const total7d = days.reduce((sum, d) => sum + d.count, 0);
@@ -1602,53 +1635,95 @@
     `;
   }
 
-  function rateCurrentSrsCard(quality) {
-    if (!isActiveSrsMode()) return;
-    if (!ui.fcFlipped) {
-      showToast('Hãy lật xem đáp án trước khi chấm điểm (Space).');
-      return;
-    }
+  function rateCurrentCard(quality) {
+    const valid = ['again', 'hard', 'good', 'easy', 'mastered'];
+    if (!valid.includes(quality)) return;
+    const inSrs = isActiveSrsMode();
+    const inOverview = ui.view === 'set' && ui.setMode === 'overview';
+    if (!inSrs && !inOverview) return;
+    if (inOverview && ui.fcBatchDone) return;
     const card = ui.fcWords[ui.fcIndex];
     if (!card) return;
     stopAnyActiveMic();
+    clearAutoPlay();
     clearAudioStatus();
 
     const snapshot = typeof Store.captureVocabSnapshot === 'function' ? Store.captureVocabSnapshot(card.id) : null;
     const prevIndex = ui.fcIndex;
-    const prevSessionDoneCount = ui.srsSessionDoneCount;
-    const prevRequeueCount = ui.srsRequeueCount;
 
-    Store.reviewVocab(card.id, quality);
+    if (inSrs) {
+      const prevSessionDoneCount = ui.srsSessionDoneCount;
+      const prevRequeueCount = ui.srsRequeueCount;
+      Store.reviewVocab(card.id, quality);
 
-    let requeuedAtIndex = null;
-    if (quality === 'again') {
-      const insertIdx = Math.min(ui.fcIndex + 4, ui.fcWords.length);
-      const requeuedCard = Object.assign({}, card, { _srsRequeue: true });
-      ui.fcWords.splice(insertIdx, 0, requeuedCard);
-      requeuedAtIndex = insertIdx;
-      ui.srsRequeueCount += 1;
+      let requeuedAtIndex = null;
+      if (quality === 'again') {
+        const insertIdx = Math.min(ui.fcIndex + 4, ui.fcWords.length);
+        const requeuedCard = Object.assign({}, card, { _srsRequeue: true });
+        ui.fcWords.splice(insertIdx, 0, requeuedCard);
+        requeuedAtIndex = insertIdx;
+        ui.srsRequeueCount += 1;
+      }
+
+      if (snapshot) {
+        ui.srsUndoStack.push({
+          wordId: card.id,
+          quality,
+          snapshot,
+          prevIndex,
+          requeuedAtIndex,
+          prevSessionDoneCount,
+          prevRequeueCount
+        });
+        if (ui.srsUndoStack.length > 10) ui.srsUndoStack.shift();
+      }
+
+      ui.srsSessionDoneCount += 1;
+      ui.fcIndex += 1;
+      ui.fcFlipped = false;
+      ui.fcMicResult = null;
+      ui.fcFamilyPreview = null;
+      render();
+      autoSpeakSrsCardFront(ui.fcWords[ui.fcIndex]);
+      return;
     }
 
+    // Flashcard & Từ (overview): rate directly & auto-advance immediately
+    const prevRated = ui.fcSessionRatedCount;
+    const prevLearning = ui.fcSessionLearningCount;
+    const prevMastered = ui.fcSessionMasteredCount;
+    Store.reviewVocab(card.id, quality);
+
     if (snapshot) {
-      ui.srsUndoStack.push({
+      ui.fcUndoStack.push({
         wordId: card.id,
         quality,
         snapshot,
         prevIndex,
-        requeuedAtIndex,
-        prevSessionDoneCount,
-        prevRequeueCount
+        prevRated,
+        prevLearning,
+        prevMastered
       });
-      if (ui.srsUndoStack.length > 10) ui.srsUndoStack.shift();
+      if (ui.fcUndoStack.length > 10) ui.fcUndoStack.shift();
     }
 
-    ui.srsSessionDoneCount += 1;
-    ui.fcIndex += 1;
+    ui.fcSessionRatedCount += 1;
+    if (quality === 'mastered') ui.fcSessionMasteredCount += 1;
+    else ui.fcSessionLearningCount += 1;
+
     ui.fcFlipped = false;
     ui.fcMicResult = null;
     ui.fcFamilyPreview = null;
-    render();
-    autoSpeakSrsCardFront(ui.fcWords[ui.fcIndex]);
+
+    if (ui.fcIndex + 1 < ui.fcWords.length) {
+      ui.fcIndex += 1;
+      render();
+      const nextCard = ui.fcWords[ui.fcIndex];
+      if (nextCard) speakUS(nextCard.word, { pos: nextCard.pos || '', ipa: nextCard.ipaUS || nextCard.ipa || '' });
+    } else {
+      ui.fcBatchDone = true;
+      render();
+    }
   }
 
   function undoLastSrsRating() {
@@ -1676,11 +1751,35 @@
     }
 
     ui.fcIndex = Math.max(0, Math.min(entry.prevIndex, Math.max(0, ui.fcWords.length - 1)));
-    ui.fcFlipped = true;
+    ui.fcFlipped = false;
     ui.fcMicResult = null;
     ui.fcFamilyPreview = null;
     ui.srsSessionDoneCount = entry.prevSessionDoneCount;
     ui.srsRequeueCount = entry.prevRequeueCount;
+    render();
+    showToast('Đã hoàn tác lượt chấm vừa rồi.');
+    return true;
+  }
+
+  function undoLastFlashcardRating() {
+    if (!(ui.view === 'set' && ui.setMode === 'overview') || !ui.fcUndoStack.length) return false;
+    stopAnyActiveMic();
+    clearAutoPlay();
+    clearAudioStatus();
+
+    const entry = ui.fcUndoStack.pop();
+    if (entry.snapshot && typeof Store.restoreVocabSnapshot === 'function') {
+      Store.restoreVocabSnapshot(entry.snapshot);
+    }
+
+    ui.fcBatchDone = false;
+    ui.fcIndex = Math.max(0, Math.min(entry.prevIndex, Math.max(0, ui.fcWords.length - 1)));
+    ui.fcFlipped = false;
+    ui.fcMicResult = null;
+    ui.fcFamilyPreview = null;
+    ui.fcSessionRatedCount = entry.prevRated;
+    ui.fcSessionLearningCount = entry.prevLearning;
+    ui.fcSessionMasteredCount = entry.prevMastered;
     render();
     showToast('Đã hoàn tác lượt chấm vừa rồi.');
     return true;
@@ -1698,8 +1797,6 @@
       const card = ui.fcWords[ui.fcIndex];
       if (ui.fcFlipped && card) ensureCardExamples(card);
       if (isActiveSrsMode() && card) {
-        const srsSlot = document.getElementById('srs-action-slot');
-        if (srsSlot) srsSlot.innerHTML = renderSrsActionBarHtml(card);
         const promptMode = getSrsPromptMode();
         const audioWrap = document.getElementById('srs-audio-slot-wrap');
         if (audioWrap && promptMode === 'audio') {
@@ -1717,37 +1814,84 @@
 
   // Mic-First 3D Flip Flashcard Carousel
   function renderInlineFlashcard(setObj, isSrsMode) {
-    if (!ui.fcWords.length || ui.fcIndex >= ui.fcWords.length) {
-      if (isSrsMode) {
-        const scopeWords = setObj ? setObj.words : Store.getAllWords();
-        const remDue = typeof Store.getSrsDueQueue === 'function'
-          ? Store.getSrsDueQueue(scopeWords, 20)
-          : { items: [], totalDue: 0 };
-        const canUndo = ui.srsUndoStack.length > 0;
-        return `
+    const batchInfo = (!isSrsMode && setObj && typeof Store.getDailyBatch === 'function')
+      ? Store.getDailyBatch(setObj)
+      : { words: setObj?.words || [], remainingUnstudied: 0 };
+
+    const scopeBarHtml = (!isSrsMode && setObj) ? `
+      <div class="fc-scope-bar" role="group" aria-label="Chọn phạm vi thẻ học">
+        <span class="srs-mode-label">Phạm vi:</span>
+        <div class="srs-mode-pills">
+          <button class="fc-scope-btn ${ui.fcScope === 'today' ? 'is-active' : ''}" type="button" data-action="fc-scope" data-scope="today" aria-pressed="${ui.fcScope === 'today'}" ${batchInfo.words.length === 0 ? 'disabled' : ''}>Hôm nay (${batchInfo.words.length} từ)</button>
+          <button class="fc-scope-btn ${ui.fcScope === 'all' ? 'is-active' : ''}" type="button" data-action="fc-scope" data-scope="all" aria-pressed="${ui.fcScope === 'all'}">Cả chủ đề (${setObj.words.length} từ)</button>
+        </div>
+      </div>
+    ` : '';
+
+    // SRS empty state (no due words at all in this topic)
+    if (isSrsMode && !ui.fcWords.length && ui.srsSessionDoneCount === 0) {
+      return `
+        <div class="empty-state srs-complete-card" style="margin-bottom: var(--space-5);">
+          <h2>Chưa có từ nào đến hạn</h2>
+          <p>Các từ bạn chấm ở 4 mức chưa thuộc (<strong>Again / Hard / Good / Easy</strong>) sẽ tự xuất hiện tại đây khi đến lịch ôn.</p>
+          ${renderSrsForecastChartHtml(setObj ? setObj.words : null)}
+          <div class="srs-complete-actions">
+            <button class="btn btn-primary" type="button" data-action="set-mode" data-mode="overview">Về Flashcard &amp; Từ</button>
+          </div>
+        </div>
+      `;
+    }
+
+    // SRS completion state
+    if (isSrsMode && (!ui.fcWords.length || ui.fcIndex >= ui.fcWords.length)) {
+      const scopeWords = setObj ? setObj.words : Store.getAllWords();
+      const remDue = typeof Store.getSrsDueQueue === 'function'
+        ? Store.getSrsDueQueue(scopeWords, 20)
+        : { items: [], totalDue: 0 };
+      const canUndo = ui.srsUndoStack.length > 0;
+      return `
+        <div class="empty-state srs-complete-card" style="margin-bottom: var(--space-5);">
+          <h2>Hoàn thành lượt ôn SRS (5 mức)!</h2>
+          <div class="srs-summary-stats">
+            <span class="badge badge-success">Đã chấm ${ui.srsSessionDoneCount} lượt</span>
+            ${ui.srsRequeueCount > 0 ? `<span class="badge badge-warm">${ui.srsRequeueCount} lần ôn lại (Again)</span>` : ''}
+            ${remDue.totalDue > 0 ? `<span class="badge badge-primary">Còn ${remDue.totalDue} thẻ đến hạn</span>` : `<span class="badge badge-success">Hết thẻ đến hạn trong chủ đề</span>`}
+          </div>
+          ${renderSrsForecastChartHtml(setObj ? setObj.words : null)}
+          <div class="srs-complete-actions">
+            ${remDue.totalDue > 0
+              ? `<button class="btn btn-primary" type="button" data-action="fc-restart">Ôn tiếp lượt mới (còn ${remDue.totalDue} thẻ)</button>`
+              : `<button class="btn btn-primary" type="button" data-action="set-mode" data-mode="overview">Về Flashcard &amp; Từ</button>`}
+            ${canUndo ? `<button class="btn btn-secondary btn-sm" type="button" data-action="srs-undo">↶ Hoàn tác lượt cuối</button>` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    // Flashcard & Từ batch completion state
+    if (!isSrsMode && (ui.fcBatchDone || !ui.fcWords.length || ui.fcIndex >= ui.fcWords.length)) {
+      const vocabMap = Store.getState().vocab || {};
+      const learningInBatch = ui.fcWords.filter(w => vocabMap[w.id]?.status === 'learning').length;
+      const masteredInBatch = ui.fcWords.filter(w => vocabMap[w.id]?.status === 'mastered').length;
+      const canUndo = ui.fcUndoStack.length > 0;
+      return `
+        <section class="flashcard-stage" aria-label="Hoàn thành lô Flashcard">
+          ${scopeBarHtml}
           <div class="empty-state srs-complete-card" style="margin-bottom: var(--space-5);">
-            <h2>Hoàn thành lượt ôn SRS!</h2>
+            <h2>Hoàn thành ${ui.fcScope === 'today' ? 'lô hôm nay' : 'lượt Flashcard'}!</h2>
             <div class="srs-summary-stats">
-              <span class="badge badge-success">Đã chấm ${ui.srsSessionDoneCount} lượt</span>
-              ${ui.srsRequeueCount > 0 ? `<span class="badge badge-warm">${ui.srsRequeueCount} lần ôn lại (Again)</span>` : ''}
-              ${remDue.totalDue > 0 ? `<span class="badge badge-primary">Còn ${remDue.totalDue} thẻ đến hạn</span>` : `<span class="badge badge-success">Hết thẻ đến hạn hôm nay</span>`}
+              <span class="badge badge-warm">${learningInBatch} từ chưa thuộc (SRS)</span>
+              <span class="badge badge-success">${masteredInBatch} từ đã thuộc</span>
             </div>
-            ${renderSrsForecastChartHtml()}
             <div class="srs-complete-actions">
-              <button class="btn btn-primary" type="button" data-action="fc-restart">
-                ${remDue.totalDue > 0 ? `Ôn tiếp lượt mới (còn ${remDue.totalDue} thẻ)` : 'Học thêm lượt mới'}
-              </button>
-              ${canUndo ? `<button class="btn btn-secondary btn-sm" type="button" data-action="srs-undo">↶ Hoàn tác lượt cuối</button>` : ''}
+              ${batchInfo.remainingUnstudied > 0 ? `<button class="btn btn-primary" type="button" data-action="fc-advance-batch">Học tiếp lô sau (còn ${batchInfo.remainingUnstudied} từ)</button>` : ''}
+              <button class="btn ${batchInfo.remainingUnstudied > 0 ? 'btn-secondary' : 'btn-primary'}" type="button" data-action="fc-restart">${ui.fcScope === 'today' ? 'Xem lại lô hôm nay' : 'Xem lại từ đầu'}</button>
+              <button class="btn btn-secondary" type="button" data-action="set-mode" data-mode="learn">Sang Learn</button>
+              <button class="btn btn-secondary" type="button" data-action="set-mode" data-mode="srs">Sang SRS (5 mức)</button>
+              ${canUndo ? `<button class="btn btn-ghost btn-sm" type="button" data-action="fc-undo">↶ Hoàn tác lượt cuối</button>` : ''}
             </div>
           </div>
-        `;
-      }
-      return `
-        <div class="empty-state" style="margin-bottom: var(--space-5);">
-          <h2>Hoàn thành phiên ôn Flashcard!</h2>
-          <p>Bạn đã đi qua toàn bộ thẻ trong hàng đợi.</p>
-          <button class="btn btn-primary" type="button" data-action="fc-restart">Học lại từ đầu</button>
-        </div>
+        </section>
       `;
     }
 
@@ -1801,9 +1945,6 @@
 
     const cardActionsHtml = `
       <div style="display:flex; gap:var(--space-1); align-items:center;">
-        <button class="btn ${isMastered ? 'btn-accent' : 'btn-secondary'} btn-sm btn-compact" type="button" data-action="toggle-mastered" data-id="${card.id}" aria-pressed="${isMastered}" title="${isMastered ? 'Bỏ đánh dấu đã thuộc' : 'Đánh dấu đã thuộc từ này'}">
-          ${isMastered ? '✓ Đã thuộc' : '<span class="lbl-long">Đánh dấu đã thuộc</span><span class="lbl-short">Đã thuộc?</span>'}
-        </button>
         <button class="btn btn-ghost btn-icon" type="button" data-action="toggle-fav" data-id="${card.id}" aria-pressed="${isFav}" aria-label="${isFav ? 'Bỏ sao' : 'Gắn sao'}" style="color:${isFav ? 'var(--accent-warm)' : 'var(--text-muted)'};">${SVG.star(isFav)}</button>
       </div>
     `;
@@ -1835,7 +1976,7 @@
 
     let frontBodyHtml = '';
     let backBodyHtml = '';
-    let frontHint = isSrsMode ? 'Nhấp / Space để hiện đáp án' : 'Nhấp / Space để lật • ← / → chuyển thẻ';
+    let frontHint = isSrsMode ? 'Nhấp / Space để lật • 1–5 chấm nhanh' : 'Nhấp / Space để lật • 1–5 chấm nhanh • ← / → chuyển thẻ';
 
     if (isSrsMode && promptMode === 'vi-en') {
       frontBodyHtml = `
@@ -1844,7 +1985,7 @@
           <p class="fc-meaning srs-prompt-meaning">${esc(card.meaning)}</p>
         </div>
       `;
-      frontHint = 'Tự nhớ từ tiếng Anh rồi nhấn Hiện đáp án (Space)';
+      frontHint = 'Tự nhớ từ tiếng Anh • Nhấp / Space để lật • 1–5 chấm nhanh';
       backBodyHtml = `
         <div class="fc-back-body srs-reveal-back">
           <h2 class="fc-word srs-back-word">${esc(card.word)} <span class="fc-pos">(${esc(card.pos)})</span></h2>
@@ -1866,7 +2007,7 @@
           </div>
         </div>
       `;
-      frontHint = 'Nghe xong nhấn Hiện đáp án (Space)';
+      frontHint = 'Nghe xong nhấp / Space để lật • 1–5 chấm nhanh';
       backBodyHtml = `
         <div class="fc-back-body srs-reveal-back">
           <h2 class="fc-word srs-back-word">${esc(card.word)} <span class="fc-pos">(${esc(card.pos)})</span></h2>
@@ -1917,10 +2058,12 @@
     }
 
     const hideAudioBeforeFlip = isSrsMode && promptMode === 'audio' && !ui.fcFlipped;
+    const hideBackTopWord = isSrsMode && (promptMode === 'vi-en' || promptMode === 'audio');
 
     return `
       <section class="flashcard-stage" aria-label="Thẻ ghi nhớ Flashcard">
         ${(ui.fcRecording || ui.fcGrading || ui.phonemeModelStatus?.state === 'loading' || ui.phonemeModelStatus?.state === 'error') ? renderAiEngineSlot() : ''}
+        ${scopeBarHtml}
         ${srsModeBarHtml}
         <div class="fc-flip-scene">
           <div id="fc-flip-card" class="flashcard fc-flip-card ${ui.fcFlipped ? 'is-flipped' : ''}" data-action="fc-flip" tabindex="0" role="button" aria-pressed="${ui.fcFlipped}" aria-label="Nhấp hoặc nhấn Space để lật thẻ">
@@ -1944,8 +2087,9 @@
             <div class="fc-face fc-face-back">
               <div class="fc-top">
                 <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
-                  <strong>${esc(card.word)}</strong>
-                  <span class="badge badge-neutral">(${esc(card.pos)})</span>
+                  ${hideBackTopWord
+                    ? `<span class="badge badge-primary">Đáp án · ${ui.fcIndex + 1}/${ui.fcWords.length}</span>`
+                    : `<strong>${esc(card.word)}</strong><span class="badge badge-neutral">(${esc(card.pos)})</span>`}
                   ${requeueBadge}
                 </div>
                 ${cardActionsHtml}
@@ -1953,7 +2097,7 @@
 
               ${backBodyHtml}
 
-              <p class="fc-hint">${isSrsMode ? 'Chọn 1–4 bên dưới để chấm mức nhớ • Space lật lại' : 'Nhấp / Space để quay lại mặt trước'}</p>
+              <p class="fc-hint">${isSrsMode ? 'Chọn 1–5 bên dưới để chấm • Space lật lại' : 'Nhấp / Space quay lại mặt trước • 1–5 chấm nhanh'}</p>
             </div>
           </div>
         </div>
@@ -1962,9 +2106,9 @@
 
         <div id="srs-audio-slot-wrap" ${hideAudioBeforeFlip ? 'hidden' : ''}>${renderAudioStatusSlot()}</div>
 
-        ${isSrsMode ? `
-          <div id="srs-action-slot">${renderSrsActionBarHtml(card)}</div>
-        ` : `
+        <div id="srs-action-slot">${renderRatingBarHtml(card, isSrsMode)}</div>
+
+        ${!isSrsMode ? `
           <div class="fc-pager">
             <button class="btn btn-secondary btn-sm" type="button" data-action="fc-autoplay">
               ${ui.fcAutoPlay ? SVG.stop + ' Dừng' : SVG.play + ' Tự phát'}
@@ -1976,14 +2120,15 @@
             </div>
             <button class="btn btn-secondary btn-sm" type="button" data-action="fc-shuffle">${SVG.shuffle} Trộn</button>
           </div>
-        `}
+        ` : ''}
       </section>
     `;
   }
 
   function renderSetWordListInner(setObj) {
     const st = Store.getState().vocab;
-    let list = [...setObj.words];
+    const overviewPool = getOverviewWordsForSet(setObj);
+    let list = [...overviewPool.words];
 
     if (ui.listFilter === 'new') list = list.filter(w => !st[w.id]);
     else if (ui.listFilter === 'learning') list = list.filter(w => st[w.id]?.status === 'learning');
@@ -2585,10 +2730,14 @@
 
     const t = ui.dictItems[ui.dictIndex];
     const r = ui.dictResult;
+    const scopeLabel = ui.batchPoolScope === 'today' ? `Lô hôm nay (${ui.dictItems.length} từ)` : `Cả chủ đề (${ui.dictItems.length} từ)`;
     return `
       <div class="question-card" style="max-width:720px; margin:0 auto;">
         <div class="question-meta">
-          <span class="badge badge-primary">Dictation • Từ ${ui.dictIndex + 1}/${ui.dictItems.length}</span>
+          <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
+            <span class="badge badge-primary">Dictation • Từ ${ui.dictIndex + 1}/${ui.dictItems.length}</span>
+            <span class="badge badge-neutral">${esc(scopeLabel)}</span>
+          </div>
           <span class="badge badge-neutral">Đúng: ${ui.dictScore}</span>
         </div>
 
@@ -2809,10 +2958,14 @@
       ? t
       : { word: targetText, ipaUS: sentenceJoinedIpaUs || '' };
 
+    const spkScopeLabel = ui.batchPoolScope === 'today' ? `Lô hôm nay (${ui.spkItems.length} từ)` : `Cả chủ đề (${ui.spkItems.length} từ)`;
     return `
       <div class="question-card" style="max-width:820px; margin:0 auto;">
         <div class="question-meta">
-          <span class="badge badge-primary">Speaking IPA • ${ui.spkIndex + 1}/${ui.spkItems.length}</span>
+          <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
+            <span class="badge badge-primary">Speaking IPA • ${ui.spkIndex + 1}/${ui.spkItems.length}</span>
+            <span class="badge badge-neutral">${esc(spkScopeLabel)}</span>
+          </div>
           <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
             <div class="tabs" role="tablist" aria-label="Giai đoạn luyện nói" style="margin-bottom:0;">
               <button class="tab-btn" type="button" role="tab" aria-selected="${isWordStage}" data-action="spk-stage" data-stage="word">Đọc từ</button>
@@ -3055,10 +3208,14 @@
     const micSupported = isMicAvailable();
     const grmAnyBusy = ui.grmMicRecording || ui.grmMicGrading || ui.grmCorrectedRecording || ui.grmCorrectedGrading;
 
+    const grmScopeLabel = ui.batchPoolScope === 'today' ? `Lô hôm nay (${ui.grmItems.length} từ)` : `Cả chủ đề (${ui.grmItems.length} từ)`;
     return `
       <div class="question-card" style="max-width:740px; margin:0 auto;">
         <div class="question-meta">
-          <span class="badge badge-primary">Grammar • Câu ${ui.grmIndex + 1}/${ui.grmItems.length}</span>
+          <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
+            <span class="badge badge-primary">Grammar • Câu ${ui.grmIndex + 1}/${ui.grmItems.length}</span>
+            <span class="badge badge-neutral">${esc(grmScopeLabel)}</span>
+          </div>
           <span class="badge ${hasKey ? 'badge-success' : 'badge-primary'}">${hasKey ? 'Gemini AI' : 'LanguageTool'}</span>
         </div>
 
@@ -3375,7 +3532,7 @@
           Store.recordDashScore(ui.dashScore);
         } else {
           const setObj = Store.getSetById(ui.activeSetId);
-          nextDashRound(getMasteredWordsForSet(setObj), setObj?.words);
+          nextDashRound(getLearningWordsForSet(setObj), setObj?.words);
         }
         render();
       }
@@ -4450,43 +4607,73 @@
   }
 
   /* ========================================================================
-     7. GLOBAL SPACED REPETITION (FREE SRS QUEUE)
+     7. GLOBAL SPACED REPETITION (DUE TOPIC OVERVIEW)
      ======================================================================== */
-  function initGlobalSRS(opts = {}) {
+  function initGlobalSRS() {
     resetSrsSessionMeta();
-    const st = Store.getState().vocab;
-    const all = Store.getAllWords();
-    const dueRes = typeof Store.getSrsDueQueue === 'function' ? Store.getSrsDueQueue(all, 20) : { items: [], totalDue: 0 };
-    ui.srsTotalDue = dueRes.totalDue;
-    const picked = dueRes.items.length ? dueRes.items : all.filter(w => !st[w.id]).slice(0, 15);
-    ui.fcWords = picked.map(w => Object.assign({}, w));
-    ui.fcIndex = 0;
-    ui.fcFlipped = false;
-    ui.fcMicResult = null;
-    ui.fcRecording = false;
-    ui.fcGrading = false;
-    ui.fcFamilyPreview = null;
-    if (opts.autoSpeak !== false) {
-      autoSpeakSrsCardFront(ui.fcWords[0]);
-    }
   }
 
   function renderGlobalSRS() {
     const stats = Store.getStats();
-    const batchCount = ui.fcWords.filter(w => !w._srsRequeue).length;
-    const headerBadge = stats.dueCount > 0 || ui.srsTotalDue > 0
-      ? `Lượt này ${batchCount} thẻ • Tổng ${stats.dueCount} thẻ đến hạn`
-      : `Học trước ${batchCount} từ mới`;
+    const summaries = typeof Store.getDueTopicSummaries === 'function' ? Store.getDueTopicSummaries() : [];
+    const headerBadge = summaries.length > 0
+      ? `${stats.dueCount} từ đến hạn • ${summaries.length} chủ đề`
+      : '0 từ đến hạn';
+
+    let bodyHtml = '';
+    if (!summaries.length) {
+      bodyHtml = `
+        <div class="empty-state srs-complete-card" style="margin-bottom: var(--space-5);">
+          <h2>Chưa có từ nào đến hạn</h2>
+          <p>Học thẻ mới ở từng chủ đề và chấm 1 trong 4 mức chưa thuộc (<strong>Again / Hard / Good / Easy</strong>) để hệ thống tự xếp lịch ôn.</p>
+          ${renderSrsForecastChartHtml()}
+          <div class="srs-complete-actions">
+            <button class="btn btn-primary" type="button" data-action="go-view" data-target="home">Về Lộ trình 44 Chủ đề</button>
+          </div>
+        </div>
+      `;
+    } else {
+      bodyHtml = `
+        <div class="sets-grid" style="margin-bottom: var(--space-5);">
+          ${summaries.map(item => {
+            const s = item.set;
+            const catLabel = s.isSavedDict
+              ? 'Từ điển đã lưu'
+              : s.isCustom
+              ? 'Bộ tự tạo'
+              : `CHỦ ĐỀ ${String(s.index).padStart(2, '0')}`;
+            return `
+              <button class="set-card srs-due-card" type="button" data-action="srs-open-topic" data-set="${esc(s.id)}">
+                <div class="set-card-top">
+                  <span class="set-num">${esc(catLabel)}</span>
+                  <span class="badge badge-danger">${item.dueCount} từ đến hạn</span>
+                </div>
+                <div>
+                  <h3 class="set-title">${esc(s.title)}</h3>
+                  ${s.titleEn ? `<div class="set-title-en">${esc(s.titleEn)}</div>` : ''}
+                </div>
+                <div class="srs-due-meta">
+                  <span>${item.totalLearning} từ đang học (4 mức SRS)</span>
+                  <span class="srs-due-cta">Ôn ngay →</span>
+                </div>
+              </button>
+            `;
+          }).join('')}
+        </div>
+        ${renderSrsForecastChartHtml()}
+      `;
+    }
+
     viewRoot.innerHTML = `
       <header class="page-header">
         <div>
-          <h1>Ôn tập ngắt quãng (Spaced Repetition)</h1>
-          <p class="page-subtitle">Lặp lại ngắt quãng 4 mức (Again / Hard / Good / Easy).</p>
+          <h1>Ôn tập ngắt quãng — SRS (5 mức)</h1>
+          <p class="page-subtitle">Tổng hợp các chủ đề đang có từ đến hạn (4 mức chưa thuộc).</p>
         </div>
         <span class="badge badge-primary">${esc(headerBadge)}</span>
       </header>
 
-      ${renderInlineFlashcard(null, true)}
+      ${bodyHtml}
     `;
   }
 
@@ -4860,6 +5047,7 @@
 
     if (act === 'open-set') { openSet(btn.dataset.set, 'overview'); return; }
     if (act === 'open-set-speaking') { openSet(btn.dataset.set, 'speaking'); return; }
+    if (act === 'srs-open-topic') { openSet(btn.dataset.set, 'srs', { fromGlobalSrs: true }); return; }
     if (act === 'back-home') { navigate('home'); return; }
     if (act === 'go-view') {
       navigate(btn.dataset.target);
@@ -4873,35 +5061,7 @@
     if (act === 'set-mode') {
       const setObj = Store.getSetById(ui.activeSetId);
       if (setObj) {
-        if (btn.dataset.mode === 'overview') {
-          flushDashScoreIfActive();
-          stopAllAudio();
-          clearAudioStatus();
-          stopAnyActiveMic();
-          clearAutoPlay();
-          clearMatchTimer();
-          clearDashTimer();
-          ui.setMode = 'overview';
-          ui.fcWords = [...setObj.words];
-          ui.fcIndex = 0;
-          ui.fcFlipped = false;
-          ui.fcMicResult = null;
-          ui.fcRecording = false;
-          ui.fcGrading = false;
-          ui.fcFamilyPreview = null;
-          ui.listMicWordId = null;
-          ui.listMicResult = null;
-          ui.listMicRecording = false;
-          ui.listMicGrading = false;
-          ui.spkTipPhoneme = null;
-          ui.spkTipCardId = '';
-          render();
-          const firstFc = ui.fcWords[0];
-          if (firstFc) speakUS(firstFc.word, { pos: firstFc.pos || '', ipa: firstFc.ipaUS || firstFc.ipa || '' });
-          return;
-        } else {
-          initSetMode(setObj, btn.dataset.mode);
-        }
+        initSetMode(setObj, btn.dataset.mode);
         render();
       }
       return;
@@ -4999,7 +5159,7 @@
         if (sess !== micSessionId) return;
         ui.dictMicResult = report;
         const matchedWord = entry?.toeicMatch || findWordByText(targetWord);
-        recordPronunciationOutcome(targetWord, report, matchedWord?.id, { reviewVocab: Boolean(matchedWord?.id), reviewGoodThreshold: 80 });
+        recordPronunciationOutcome(targetWord, report, matchedWord?.id, { reviewVocab: false, reviewGoodThreshold: 80 });
       } catch (err) {
         if (sess !== micSessionId) return;
         showToast(formatMicError(err));
@@ -5215,7 +5375,7 @@
         const report = await AI.gradePronunciation(targetWord, rec, resolved);
         if (sess !== micSessionId) return;
         ui.fcMicResult = report;
-        recordPronunciationOutcome(targetWord, report, card?.id, { reviewVocab: Boolean(card?.id), reviewGoodThreshold: 80 });
+        recordPronunciationOutcome(targetWord, report, card?.id, { reviewVocab: false, reviewGoodThreshold: 80 });
       } catch (err) {
         if (sess !== micSessionId) return;
         showToast(formatMicError(err));
@@ -5255,7 +5415,7 @@
         const report = await AI.gradePronunciation(targetWord, rec, resolved);
         if (sess !== micSessionId) return;
         ui.listMicResult = report;
-        recordPronunciationOutcome(targetWord, report, wordObj?.id, { reviewVocab: Boolean(wordObj?.id), reviewGoodThreshold: 80 });
+        recordPronunciationOutcome(targetWord, report, wordObj?.id, { reviewVocab: false, reviewGoodThreshold: 80 });
       } catch (err) {
         if (sess !== micSessionId) return;
         showToast(formatMicError(err));
@@ -5275,6 +5435,31 @@
       undoLastSrsRating();
       return;
     }
+    if (act === 'fc-undo') {
+      undoLastFlashcardRating();
+      return;
+    }
+    if (act === 'fc-scope') {
+      const setObj = Store.getSetById(ui.activeSetId);
+      const nextScope = btn.dataset.scope;
+      if (setObj && (nextScope === 'today' || nextScope === 'all')) {
+        ui.fcScope = nextScope;
+        initSetMode(setObj, 'overview');
+        render();
+      }
+      return;
+    }
+    if (act === 'fc-advance-batch') {
+      const setObj = Store.getSetById(ui.activeSetId);
+      if (setObj && typeof Store.advanceDailyBatch === 'function') {
+        const res = Store.advanceDailyBatch(setObj);
+        ui.fcScope = res.words.length ? 'today' : 'all';
+        initSetMode(setObj, 'overview');
+        showToast(res.words.length ? `Đã mở lô mới (${res.words.length} từ chưa học)!` : 'Bạn đã học hết toàn bộ từ chưa học trong chủ đề này.');
+        render();
+      }
+      return;
+    }
     if (act === 'srs-prompt-mode') {
       const nextMode = btn.dataset.mode;
       if (['en-vi', 'vi-en', 'audio'].includes(nextMode)) {
@@ -5290,7 +5475,7 @@
       return;
     }
     if (act === 'fc-rate') {
-      rateCurrentSrsCard(btn.dataset.quality);
+      rateCurrentCard(btn.dataset.quality);
       return;
     }
     if (act === 'fc-restart') {
@@ -5308,13 +5493,13 @@
     // Context & Phrase Practice
     if (act === 'ctx-tab') {
       const setObj = Store.getSetById(ui.activeSetId);
-      if (setObj) initContextSession(getMasteredWordsForSet(setObj), btn.dataset.tab, false, setObj.words);
+      if (setObj) initContextSession(getLearningWordsForSet(setObj), btn.dataset.tab, false, setObj.words);
       render();
       return;
     }
     if (act === 'ctx-global-fallback') {
       const setObj = Store.getSetById(ui.activeSetId);
-      initContextSession(setObj ? getMasteredWordsForSet(setObj) : [], ui.ctxTab, true, setObj?.words);
+      initContextSession(setObj ? getLearningWordsForSet(setObj) : [], ui.ctxTab, true, setObj?.words);
       render();
       return;
     }
@@ -5355,7 +5540,7 @@
     }
     if (act === 'ctx-restart') {
       const setObj = Store.getSetById(ui.activeSetId);
-      if (setObj) initContextSession(getMasteredWordsForSet(setObj), ui.ctxTab, ui.ctxGlobalFallback, setObj.words);
+      if (setObj) initContextSession(getLearningWordsForSet(setObj), ui.ctxTab, ui.ctxGlobalFallback, setObj.words);
       render();
       return;
     }
@@ -5367,7 +5552,7 @@
     }
     if (act === 'match-restart') {
       const setObj = Store.getSetById(ui.activeSetId);
-      if (setObj) initMatchGame(getMasteredWordsForSet(setObj));
+      if (setObj) initMatchGame(getLearningWordsForSet(setObj));
       render();
       return;
     }
@@ -5406,7 +5591,7 @@
     if (act === 'learn-restart') {
       const setObj = Store.getSetById(ui.activeSetId);
       if (setObj) {
-        startLearnSession(getMasteredWordsForSet(setObj), setObj.words);
+        startLearnSession(getLearningWordsForSet(setObj), setObj.words);
         const firstT = ui.learnItems[0]?.target;
         if (firstT && ui.learnAutoPlay) speakUS(firstT.word, { pos: firstT.pos || '', ipa: firstT.ipaUS || firstT.ipa || '' });
       }
@@ -5487,7 +5672,7 @@
           card.scored = true;
           ui.troubleScore++;
         }
-        recordPronunciationOutcome(w.word, report, w.id, { reviewVocab: Boolean(w.id), reviewGoodThreshold: 80 });
+        recordPronunciationOutcome(w.word, report, w.id, { reviewVocab: false, reviewGoodThreshold: 80 });
       } catch (err) {
         if (sess !== micSessionId) return;
         showToast(formatMicError(err));
@@ -5659,7 +5844,7 @@
         const report = await AI.gradePronunciation(targetText, rec, resolved);
         if (sess !== micSessionId) return;
         ui.spkResult = report;
-        recordPronunciationOutcome(targetText, report, t.id, { reviewVocab: true, reviewGoodThreshold: 82 });
+        recordPronunciationOutcome(targetText, report, t.id, { reviewVocab: false, reviewGoodThreshold: 82 });
       } catch (err) {
         if (sess !== micSessionId) return;
         showToast(formatMicError(err));
@@ -5845,7 +6030,12 @@
         const normSentence = ui.grmInput.trim().toLowerCase();
         if (!ui.grmGraded || ui.grmLastGradedText !== normSentence) {
           if (!ui.grmGraded) {
-            Store.reviewVocab(t.id, res.isCorrect && res.termUsed && res.score >= 75 ? 'good' : 'hard', { preserveMastered: true });
+            const passed = Boolean(res.isCorrect && res.termUsed && res.score >= 75);
+            if (passed && typeof Store.resolveTroubleStep === 'function') {
+              Store.resolveTroubleStep(t.id, true);
+            } else if (!passed && typeof Store.recordTrouble === 'function') {
+              Store.recordTrouble(t.id, 'grammar');
+            }
           }
           ui.grmGraded = true;
           ui.grmLastGradedText = normSentence;
@@ -5929,7 +6119,7 @@
         const report = await AI.gradePronunciation(w.word, rec, resolved);
         if (sess !== micSessionId) return;
         ui.aioPronReport = report;
-        recordPronunciationOutcome(w.word, report, w.id, { reviewVocab: true, reviewGoodThreshold: 75 });
+        recordPronunciationOutcome(w.word, report, w.id, { reviewVocab: false, reviewGoodThreshold: 75 });
       } catch (err) {
         if (sess !== micSessionId) return;
         showToast(formatMicError(err));
@@ -5951,8 +6141,8 @@
     // Word Dash
     if (act === 'dash-start') {
       const setObj = Store.getSetById(ui.activeSetId);
-      const mastered = getMasteredWordsForSet(setObj);
-      if (!mastered.length) { render(); return; }
+      const learning = getLearningWordsForSet(setObj);
+      if (!learning.length) { render(); return; }
       clearDashTimer();
       ui.dashStarted = true;
       ui.dashActive = true;
@@ -5963,7 +6153,7 @@
       ui.dashStreak = 0;
       ui.dashLane = 0;
       ui.dashFeedback = '';
-      nextDashRound(mastered, setObj?.words);
+      nextDashRound(learning, setObj?.words);
       render();
       return;
     }
@@ -6124,7 +6314,7 @@
       clearDashTimer();
       Store.recordDashScore(ui.dashScore);
     } else {
-      nextDashRound(getMasteredWordsForSet(setObj), setObj?.words);
+      nextDashRound(getLearningWordsForSet(setObj), setObj?.words);
     }
     render();
   }
@@ -6319,7 +6509,7 @@
       ui.learnMode = e.target.value;
       const setObj = Store.getSetById(ui.activeSetId);
       if (setObj) {
-        startLearnSession(getMasteredWordsForSet(setObj), setObj.words);
+        startLearnSession(getLearningWordsForSet(setObj), setObj.words);
         const firstT = ui.learnItems[0]?.target;
         if (firstT && ui.learnAutoPlay) speakUS(firstT.word, { pos: firstT.pos || '', ipa: firstT.ipaUS || firstT.ipa || '' });
       }
@@ -6409,14 +6599,26 @@
       return;
     }
 
-    const inFlashcard = (ui.view === 'set' && (ui.setMode === 'overview' || ui.setMode === 'srs')) || ui.view === 'srs';
+    const inFlashcard = ui.view === 'set' && (ui.setMode === 'overview' || ui.setMode === 'srs');
     if (!inFlashcard) return;
 
-    if (isActiveSrsMode() && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
-      if (ui.srsUndoStack.length > 0) {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+      if (isActiveSrsMode() && ui.srsUndoStack.length > 0) {
         e.preventDefault();
         undoLastSrsRating();
+      } else if (ui.setMode === 'overview' && ui.fcUndoStack.length > 0) {
+        e.preventDefault();
+        undoLastFlashcardRating();
       }
+      return;
+    }
+
+    if (['1', '2', '3', '4', '5'].includes(e.key)) {
+      if (ui.setMode === 'overview' && ui.fcBatchDone) return;
+      if (!ui.fcWords.length || ui.fcIndex >= ui.fcWords.length) return;
+      const map = { '1': 'again', '2': 'hard', '3': 'good', '4': 'easy', '5': 'mastered' };
+      e.preventDefault();
+      rateCurrentCard(map[e.key]);
       return;
     }
 
@@ -6425,26 +6627,22 @@
 
     if (e.code === 'Space' || (e.key === 'Enter' && isFlashcardSurface)) {
       if (isInteractiveEl && !isFlashcardSurface) return;
+      if (ui.setMode === 'overview' && ui.fcBatchDone) return;
       e.preventDefault();
       flipActiveFlashcard();
     } else if (ui.setMode === 'overview' && ui.view === 'set') {
+      if (ui.fcBatchDone || !ui.fcWords.length) return;
       if (e.key === 'ArrowRight') {
-        if (!ui.fcWords.length) return;
         stopAnyActiveMic(); clearAutoPlay(); clearAudioStatus();
         ui.fcIndex = (ui.fcIndex + 1) % ui.fcWords.length; ui.fcFlipped = false; ui.fcMicResult = null; ui.fcFamilyPreview = null; render();
         const c = ui.fcWords[ui.fcIndex];
         if (c) speakUS(c.word, { pos: c.pos || '', ipa: c.ipaUS || c.ipa || '' });
       } else if (e.key === 'ArrowLeft') {
-        if (!ui.fcWords.length) return;
         stopAnyActiveMic(); clearAutoPlay(); clearAudioStatus();
         ui.fcIndex = (ui.fcIndex - 1 + ui.fcWords.length) % ui.fcWords.length; ui.fcFlipped = false; ui.fcMicResult = null; ui.fcFamilyPreview = null; render();
         const c = ui.fcWords[ui.fcIndex];
         if (c) speakUS(c.word, { pos: c.pos || '', ipa: c.ipaUS || c.ipa || '' });
       }
-    } else if (isActiveSrsMode() && ['1', '2', '3', '4'].includes(e.key)) {
-      if (!ui.fcFlipped) return;
-      const map = { '1': 'again', '2': 'hard', '3': 'good', '4': 'easy' };
-      rateCurrentSrsCard(map[e.key]);
     }
   });
 
@@ -6493,12 +6691,11 @@
         ui.customSpkRecording || ui.customSpkGrading
       );
       const isDashLive = ui.view === 'set' && ui.setMode === 'dash' && ui.dashActive && !ui.dashOver;
+      const isOverviewInProgress = ui.view === 'set' && ui.setMode === 'overview' && (ui.fcIndex > 0 || ui.fcFlipped || ui.fcUndoStack.length > 0 || ui.fcBatchDone);
       const isSrsInProgress = isActiveSrsMode() && (ui.fcIndex > 0 || ui.fcFlipped || ui.srsUndoStack.length > 0 || ui.srsSessionDoneCount > 0);
       if (hasRemoteUpdate && ['home', 'settings', 'mysets', 'srs', 'trouble', 'set'].includes(ui.view)) {
-        if (!isTyping && !isMicBusy && !isDashLive && !isSrsInProgress) {
-          if (ui.view === 'srs' && ui.fcIndex === 0 && !ui.fcFlipped && !ui.srsUndoStack.length) {
-            initGlobalSRS({ autoSpeak: false });
-          } else if (ui.view === 'trouble' && ui.troubleIndex === 0 && ui.troubleSelected === null && !ui.troubleResult) {
+        if (!isTyping && !isMicBusy && !isDashLive && !isSrsInProgress && !isOverviewInProgress) {
+          if (ui.view === 'trouble' && ui.troubleIndex === 0 && ui.troubleSelected === null && !ui.troubleResult) {
             initTroubleSession();
           }
           render();

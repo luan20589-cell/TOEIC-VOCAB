@@ -20,6 +20,7 @@ window.ToeicStore = (function () {
       lastStudyDate: null,
       dailyLog: {},     // { 'YYYY-MM-DD': count }
       masteredLog: {},  // { 'YYYY-MM-DD': [wordId, ...] }
+      dailyBatches: {}, // { setId: { date: 'YYYY-MM-DD', goal, wordIds: [...], createdAt } }
       vocab: {},        // { wordId: { reps, interval, ease, dueAt, status, wrongCount, favorite } }
       trouble: {},      // { wordId: { score, wrongCount, dictErrors, speakFails, srsLapses, quizErrors, streakCorrect, lastAt } }
       customSets: [],   // [{ id, title, titleEn, category, isCustom, isSavedDict?, words: [...] }]
@@ -123,6 +124,30 @@ window.ToeicStore = (function () {
     return clean;
   }
 
+  function sanitizeDailyBatches(raw) {
+    const clean = {};
+    if (!isPlainObject(raw)) return clean;
+    const cutoff = new Date();
+    cutoff.setHours(0, 0, 0, 0);
+    cutoff.setDate(cutoff.getDate() - 7);
+    const cutoffStr = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(2, '0')}-${String(cutoff.getDate()).padStart(2, '0')}`;
+    Object.keys(raw).forEach(setId => {
+      const b = raw[setId];
+      if (!isPlainObject(b) || typeof b.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(b.date)) return;
+      if (b.date < cutoffStr) return;
+      const wordIds = Array.isArray(b.wordIds)
+        ? Array.from(new Set(b.wordIds.filter(id => typeof id === 'string' && id)))
+        : [];
+      clean[setId] = {
+        date: b.date,
+        goal: Math.max(5, Math.min(200, Number(b.goal) || 25)),
+        wordIds,
+        createdAt: Number(b.createdAt) || Date.now()
+      };
+    });
+    return clean;
+  }
+
   function normalizeState(parsed) {
     const base = defaultState();
     const src = isPlainObject(parsed) ? parsed : {};
@@ -141,6 +166,7 @@ window.ToeicStore = (function () {
       lastStudyDate: typeof src.lastStudyDate === 'string' && src.lastStudyDate ? src.lastStudyDate : null,
       dailyLog: isPlainObject(src.dailyLog) ? Object.assign({}, src.dailyLog) : {},
       masteredLog: sanitizeMasteredLog(src.masteredLog),
+      dailyBatches: sanitizeDailyBatches(src.dailyBatches),
       vocab: isPlainObject(src.vocab) ? Object.assign({}, src.vocab) : {},
       trouble: sanitizeTroubleMap(src.trouble),
       customSets: sanitizeCustomSets(src.customSets),
@@ -272,7 +298,7 @@ window.ToeicStore = (function () {
     return entry;
   }
 
-  function resolveTroubleStep(wordId, isCorrect) {
+  function resolveTroubleStep(wordId, isCorrect, forceGraduate = false) {
     const id = String(wordId || '').trim();
     if (!id) return null;
     if (!isPlainObject(state.trouble)) state.trouble = {};
@@ -288,7 +314,7 @@ window.ToeicStore = (function () {
     entry.score = (Number(entry.score) || 1) - 1;
     entry.lastAt = Date.now();
 
-    if (entry.streakCorrect >= 2 || entry.score <= 0) {
+    if (forceGraduate || entry.streakCorrect >= 2 || entry.score <= 0) {
       delete state.trouble[id];
       if (!isPlainObject(state.troubleResolvedAt)) state.troubleResolvedAt = {};
       state.troubleResolvedAt[id] = Date.now();
@@ -435,12 +461,18 @@ window.ToeicStore = (function () {
       next.interval = goodInterval;
       next.ease = prevEase;
       next.dueAt = startOfLocalDayMs(now, goodInterval);
-      next.status = goodReps >= 2 ? 'mastered' : 'learning';
+      next.status = 'learning';
     } else if (quality === 'easy') {
       next.reps = prevReps + 2;
       next.interval = easyInterval;
       next.ease = easyEase;
       next.dueAt = startOfLocalDayMs(now, easyInterval);
+      next.status = 'learning';
+    } else if (quality === 'mastered') {
+      next.reps = Math.max(prevReps, 2);
+      next.interval = 0;
+      next.ease = prevEase;
+      next.dueAt = 0;
       next.status = 'mastered';
     }
     return next;
@@ -457,6 +489,7 @@ window.ToeicStore = (function () {
         label: formatSrsIntervalLabel(next.interval)
       };
     });
+    out.mastered = { interval: 0, dueAt: 0, label: 'Rút khỏi SRS' };
     return out;
   }
 
@@ -532,7 +565,7 @@ window.ToeicStore = (function () {
       if (!w || !w.id || seen.has(w.id)) continue;
       seen.add(w.id);
       const rec = state.vocab[w.id];
-      if (!rec || !(rec.dueAt > 0 && rec.dueAt <= now)) continue;
+      if (!rec || rec.status !== 'learning' || !(rec.dueAt > 0 && rec.dueAt <= now)) continue;
       const tScore = Number(state.trouble?.[w.id]?.score) || 0;
       const wrongCount = Number(rec.wrongCount) || 0;
       const priorityWeight = (tScore > 0 ? 1000 + tScore * 10 : 0) + wrongCount * 5;
@@ -548,7 +581,7 @@ window.ToeicStore = (function () {
     };
   }
 
-  function getSrsForecast(days = 7) {
+  function getSrsForecast(days = 7, words = null) {
     const countDays = Math.max(1, Math.min(30, Number(days) || 7));
     const todayStart = startOfLocalDayMs(Date.now(), 0);
     const dayNames = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
@@ -564,13 +597,13 @@ window.ToeicStore = (function () {
     }
 
     const seen = new Set();
-    const allWords = getAllWords();
-    for (let i = 0; i < allWords.length; i++) {
-      const w = allWords[i];
+    const pool = Array.isArray(words) ? words : getAllWords();
+    for (let i = 0; i < pool.length; i++) {
+      const w = pool[i];
       if (!w || !w.id || seen.has(w.id)) continue;
       seen.add(w.id);
       const rec = state.vocab[w.id];
-      if (!rec || !(rec.dueAt > 0)) continue;
+      if (!rec || rec.status !== 'learning' || !(rec.dueAt > 0)) continue;
       if (rec.dueAt < buckets[0].end) {
         buckets[0].count += 1;
       } else {
@@ -586,7 +619,162 @@ window.ToeicStore = (function () {
     return buckets.map(({ date, label, isToday, count }) => ({ date, label, isToday, count }));
   }
 
-  // 4-level SM-2 SRS: 'again' | 'hard' | 'good' | 'easy'
+  function getDueTopicSummaries() {
+    const now = Date.now();
+    const sets = getAllSets().filter(s => s && !s.isVirtual);
+    const summaries = [];
+    sets.forEach(set => {
+      const words = Array.isArray(set.words) ? set.words : [];
+      let dueCount = 0;
+      let totalLearning = 0;
+      const seen = new Set();
+      for (let i = 0; i < words.length; i++) {
+        const w = words[i];
+        if (!w || !w.id || seen.has(w.id)) continue;
+        seen.add(w.id);
+        const rec = state.vocab[w.id];
+        if (!rec || rec.status !== 'learning') continue;
+        totalLearning += 1;
+        if (rec.dueAt > 0 && rec.dueAt <= now) dueCount += 1;
+      }
+      if (dueCount > 0) {
+        summaries.push({ set, dueCount, totalLearning });
+      }
+    });
+    summaries.sort((a, b) => (b.dueCount - a.dueCount) || ((Number(a.set.index) || 9999) - (Number(b.set.index) || 9999)));
+    return summaries;
+  }
+
+  function isWordUnstudied(wordId) {
+    const rec = state.vocab[wordId];
+    return !rec || rec.status === 'new';
+  }
+
+  function getDailyBatch(setObj) {
+    const today = todayStr();
+    const goal = Math.max(5, Math.min(200, Number(state.dailyGoal) || 25));
+    if (!setObj || !setObj.id || !Array.isArray(setObj.words) || !setObj.words.length) {
+      return { words: [], date: today, goal, remainingUnstudied: 0 };
+    }
+
+    const validWords = setObj.words.filter(w => w && w.id);
+    const wordById = new Map();
+    validWords.forEach(w => { if (!wordById.has(w.id)) wordById.set(w.id, w); });
+
+    if (!isPlainObject(state.dailyBatches)) state.dailyBatches = {};
+    const existing = state.dailyBatches[setObj.id];
+    let wordIds = [];
+    let dirty = false;
+
+    if (existing && existing.date === today && Array.isArray(existing.wordIds)) {
+      const validExistingIds = existing.wordIds.filter(id => wordById.has(id));
+      if (validExistingIds.length !== existing.wordIds.length) dirty = true;
+
+      if (existing.goal !== goal) {
+        const studiedInBatch = validExistingIds.filter(id => !isWordUnstudied(id));
+        const unstudiedInBatch = validExistingIds.filter(id => isWordUnstudied(id));
+        if (validExistingIds.length > goal) {
+          const keepUnstudiedCount = Math.max(0, goal - studiedInBatch.length);
+          const keepSet = new Set([...studiedInBatch, ...unstudiedInBatch.slice(0, keepUnstudiedCount)]);
+          wordIds = validExistingIds.filter(id => keepSet.has(id));
+        } else {
+          wordIds = [...validExistingIds];
+          const inBatch = new Set(wordIds);
+          for (let i = 0; i < validWords.length && wordIds.length < goal; i++) {
+            const wid = validWords[i].id;
+            if (!inBatch.has(wid) && isWordUnstudied(wid)) {
+              wordIds.push(wid);
+              inBatch.add(wid);
+            }
+          }
+        }
+        dirty = true;
+      } else {
+        wordIds = validExistingIds;
+      }
+    } else {
+      for (let i = 0; i < validWords.length && wordIds.length < goal; i++) {
+        const wid = validWords[i].id;
+        if (isWordUnstudied(wid)) wordIds.push(wid);
+      }
+      if (wordIds.length > 0 || existing) dirty = true;
+    }
+
+    if (dirty) {
+      state.dailyBatches[setObj.id] = {
+        date: today,
+        goal,
+        wordIds,
+        createdAt: Date.now()
+      };
+      save();
+    }
+
+    const batchSet = new Set(wordIds);
+    let remainingUnstudied = 0;
+    validWords.forEach(w => {
+      if (!batchSet.has(w.id) && isWordUnstudied(w.id)) remainingUnstudied += 1;
+    });
+
+    return {
+      words: wordIds.map(id => wordById.get(id)).filter(Boolean),
+      date: today,
+      goal,
+      remainingUnstudied
+    };
+  }
+
+  function advanceDailyBatch(setObj) {
+    const today = todayStr();
+    const goal = Math.max(5, Math.min(200, Number(state.dailyGoal) || 25));
+    if (!setObj || !setObj.id || !Array.isArray(setObj.words) || !setObj.words.length) {
+      return { words: [], date: today, goal, remainingUnstudied: 0 };
+    }
+
+    const validWords = setObj.words.filter(w => w && w.id);
+    const wordById = new Map();
+    validWords.forEach(w => { if (!wordById.has(w.id)) wordById.set(w.id, w); });
+
+    if (!isPlainObject(state.dailyBatches)) state.dailyBatches = {};
+    const prevBatch = state.dailyBatches[setObj.id];
+    const skipIds = new Set(
+      (prevBatch && prevBatch.date === today && Array.isArray(prevBatch.wordIds)) ? prevBatch.wordIds : []
+    );
+
+    const nextIds = [];
+    for (let i = 0; i < validWords.length && nextIds.length < goal; i++) {
+      const wid = validWords[i].id;
+      if (!skipIds.has(wid) && isWordUnstudied(wid)) {
+        nextIds.push(wid);
+      }
+    }
+
+    if (nextIds.length) {
+      state.dailyBatches[setObj.id] = {
+        date: today,
+        goal,
+        wordIds: nextIds,
+        createdAt: Date.now()
+      };
+      save();
+    }
+
+    const activeIds = nextIds.length ? nextIds : Array.from(skipIds).filter(id => wordById.has(id));
+    const activeSet = new Set(activeIds);
+    let remainingUnstudied = 0;
+    validWords.forEach(w => {
+      if (!activeSet.has(w.id) && isWordUnstudied(w.id)) remainingUnstudied += 1;
+    });
+
+    return {
+      words: activeIds.map(id => wordById.get(id)).filter(Boolean),
+      date: today,
+      goal,
+      remainingUnstudied
+    };
+  }
+
+  // 5-level SM-2 SRS: 'again' | 'hard' | 'good' | 'easy' (learning) + 'mastered' (graduated out of SRS)
   function reviewVocab(wordId, quality, opts = {}) {
     const now = Date.now();
     const prev = state.vocab[wordId] || {
@@ -603,11 +791,20 @@ window.ToeicStore = (function () {
 
     if (opts && opts.preserveMastered && wasMastered) {
       next.status = 'mastered';
+      next.dueAt = 0;
+      next.interval = 0;
     }
 
     next.updatedAt = now;
     state.vocab[wordId] = next;
     syncMasteredToday(wordId, wasMastered, next.status === 'mastered');
+
+    if (quality === 'mastered') {
+      if (!opts || !opts.skipTrouble) resolveTroubleStep(wordId, true, true);
+      if (wasMastered) save();
+      else recordActivity(1, 12);
+      return next;
+    }
 
     if (!opts || !opts.skipTrouble) {
       if (quality === 'again' || quality === 'hard') {
@@ -641,18 +838,18 @@ window.ToeicStore = (function () {
     const next = Object.assign({}, prev);
     if (wasMastered) {
       next.status = 'learning';
-      next.reps = 1;
+      next.reps = Math.max(1, Number(prev.reps) || 1);
       next.interval = 1;
-      next.dueAt = now + DAY_MS;
+      next.dueAt = startOfLocalDayMs(now, 1);
       next.updatedAt = now;
       state.vocab[wordId] = next;
       syncMasteredToday(wordId, wasMastered, false);
       save();
     } else {
       next.status = 'mastered';
-      next.reps = Math.max(2, (next.reps || 0) + 2);
-      next.interval = Math.max(7, next.interval || 7);
-      next.dueAt = now + next.interval * DAY_MS;
+      next.reps = Math.max(2, Number(prev.reps) || 2);
+      next.interval = 0;
+      next.dueAt = 0;
       next.updatedAt = now;
       state.vocab[wordId] = next;
       syncMasteredToday(wordId, wasMastered, true);
@@ -663,13 +860,30 @@ window.ToeicStore = (function () {
   }
 
   function recordQuizVocab(wordId, isCorrect, reason = 'quiz') {
-    const next = reviewVocab(wordId, isCorrect ? 'good' : 'again', { skipTrouble: true, preserveMastered: true });
-    if (isCorrect) {
-      resolveTroubleStep(wordId, true);
-    } else {
-      recordTrouble(wordId, reason || 'quiz');
+    const id = String(wordId || '').trim();
+    if (!id) return null;
+    if (!isCorrect) {
+      const prev = state.vocab[id] || {
+        reps: 0,
+        interval: 0,
+        ease: 2.5,
+        dueAt: 0,
+        status: 'new',
+        wrongCount: 0,
+        favorite: false
+      };
+      const next = Object.assign({}, prev, {
+        wrongCount: (Number(prev.wrongCount) || 0) + 1,
+        updatedAt: Date.now()
+      });
+      state.vocab[id] = next;
+      recordTrouble(id, reason || 'quiz');
+      recordActivity(1, 4);
+      return next;
     }
-    return next;
+    resolveTroubleStep(id, true);
+    recordActivity(1, 12);
+    return state.vocab[id] || null;
   }
 
   function recordDashScore(score) {
@@ -1115,8 +1329,10 @@ window.ToeicStore = (function () {
       const rec = state.vocab[w.id];
       if (!rec) return;
       if (rec.status === 'mastered') mastered++;
-      else if (rec.status === 'learning') learning++;
-      if (rec.dueAt > 0 && rec.dueAt <= now) dueCount++;
+      else if (rec.status === 'learning') {
+        learning++;
+        if (rec.dueAt > 0 && rec.dueAt <= now) dueCount++;
+      }
       if (rec.favorite) starredCount++;
     });
 
@@ -1226,6 +1442,9 @@ window.ToeicStore = (function () {
     restoreVocabSnapshot,
     getSrsDueQueue,
     getSrsForecast,
+    getDueTopicSummaries,
+    getDailyBatch,
+    advanceDailyBatch,
     reviewVocab,
     toggleFavorite,
     toggleMastered,

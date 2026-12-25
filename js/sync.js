@@ -143,6 +143,30 @@ window.ToeicSync = (function () {
       dailyLog[k] = Math.max(Number(locLog[k]) || 0, Number(remLog[k]) || 0);
     });
 
+    const dailyBatches = {};
+    const locBatches = isPlainObject(loc.dailyBatches) ? loc.dailyBatches : {};
+    const remBatches = isPlainObject(rem.dailyBatches) ? rem.dailyBatches : {};
+    new Set([...Object.keys(locBatches), ...Object.keys(remBatches)]).forEach(setId => {
+      const pickValid = b => {
+        if (!isPlainObject(b) || typeof b.date !== 'string' || !b.date) return null;
+        const created = Number(b.createdAt) || 0;
+        if (maxReset > 0 && created <= maxReset) return null;
+        return b;
+      };
+      const lb = pickValid(locBatches[setId]);
+      const rb = pickValid(remBatches[setId]);
+      if (!lb && !rb) return;
+      if (lb && !rb) { dailyBatches[setId] = JSON.parse(JSON.stringify(lb)); return; }
+      if (rb && !lb) { dailyBatches[setId] = JSON.parse(JSON.stringify(rb)); return; }
+      const dateCmp = String(rb.date).localeCompare(String(lb.date));
+      const chosen = dateCmp > 0
+        ? rb
+        : dateCmp < 0
+        ? lb
+        : ((Number(rb.createdAt) || 0) > (Number(lb.createdAt) || 0) ? rb : lb);
+      dailyBatches[setId] = JSON.parse(JSON.stringify(chosen));
+    });
+
     const vocab = {};
     const locV = isPlainObject(loc.vocab) ? loc.vocab : {};
     const remV = isPlainObject(rem.vocab) ? rem.vocab : {};
@@ -270,6 +294,7 @@ window.ToeicSync = (function () {
       lastStudyDate: lastDates.length ? lastDates[lastDates.length - 1] : null,
       dailyLog,
       masteredLog,
+      dailyBatches,
       vocab,
       trouble,
       customSets,

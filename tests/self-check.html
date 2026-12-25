@@ -22,8 +22,8 @@
   <script src="../js/vocab-sets-4.js?v=20261225d"></script>
   <script src="../js/data-vocab.js?v=20261225d"></script>
   <script src="../js/vocab-enrichment.js?v=20261225d"></script>
-  <script src="../js/store.js?v=20261225e"></script>
-  <script src="../js/sync.js?v=20261225d"></script>
+  <script src="../js/store.js?v=20261225f"></script>
+  <script src="../js/sync.js?v=20261225f"></script>
   <script src="../js/tts.js?v=20261225d"></script>
   <script src="../js/dictionary.js?v=20261225d"></script>
   <script src="../js/speech-ai.js?v=20261225d"></script>
@@ -208,13 +208,17 @@
         assert('Resume (n) uses accented Résumé to prevent TTS verb mispronunciation', resumeWords.length >= 2);
 
         // ============================================================
-        // 4. Baseline Store 4-level SRS, Custom Set, Trouble Queue & Share
+        // 4. Baseline Store 5-level SRS, Custom Set, Trouble Queue & Share
         // ============================================================
         window.ToeicStore.resetAll();
         const rAgain = window.ToeicStore.reviewVocab(vocab[0].id, 'again');
         assert('SRS Again increments wrongCount', rAgain.status === 'learning' && rAgain.wrongCount === 1);
         const rEasy = window.ToeicStore.reviewVocab(vocab[1].id, 'easy');
-        assert('SRS Easy marks mastered', rEasy.status === 'mastered' && rEasy.interval >= 4);
+        assert('SRS Easy stays learning with interval >= 4 while level 5 mastered graduates out of SRS',
+          rEasy.status === 'learning' && rEasy.interval >= 4 && rEasy.dueAt > 0);
+        const rMastered5 = window.ToeicStore.reviewVocab(vocab[1].id, 'mastered');
+        assert('SRS Level 5 Mastered sets status=mastered and dueAt=0',
+          rMastered5.status === 'mastered' && rMastered5.dueAt === 0 && rMastered5.interval === 0);
 
         const created = window.ToeicStore.addCustomSet('Test Set', 'Stipulate | /ˈstɪp.jə.leɪt/ | Quy định\nInvoice - Hóa đơn');
         assert('Custom Set parses multiple formats', created.count === 2 && window.ToeicStore.getSetById(created.id).count === 2);
@@ -1681,7 +1685,7 @@
         const undoId = vocab[13].id;
         window.ToeicStore.importJson(JSON.stringify({ vocab: {}, trouble: {}, xp: 100, streak: 2, masteredLog: {} }));
         const snapBefore = window.ToeicStore.captureVocabSnapshot(undoId);
-        window.ToeicStore.reviewVocab(undoId, 'easy');
+        window.ToeicStore.reviewVocab(undoId, 'mastered');
         const xpAfterReview = window.ToeicStore.getState().xp;
         const masteredAfterReview = window.ToeicStore.getState().vocab[undoId]?.status;
         window.ToeicStore.restoreVocabSnapshot(snapBefore);
@@ -1704,13 +1708,13 @@
         const qW1 = vocab[14].id; // older overdue, no trouble
         const qW2 = vocab[15].id; // newer overdue, IN trouble -> MUST rank first!
         const qW3 = vocab[16].id; // slightly overdue, no trouble
-        const qWFuture = vocab[17].id; // due in 2 days
+        const qWFuture = vocab[17].id; // due in 2 days (learning)
         window.ToeicStore.importJson(JSON.stringify({
           vocab: {
             [qW1]: { reps: 1, interval: 1, ease: 2.5, dueAt: now17 - 3 * dayMs17, status: 'learning', wrongCount: 0 },
             [qW2]: { reps: 1, interval: 1, ease: 2.3, dueAt: now17 - 1 * dayMs17, status: 'learning', wrongCount: 2 },
             [qW3]: { reps: 1, interval: 1, ease: 2.5, dueAt: now17 - 5000, status: 'learning', wrongCount: 0 },
-            [qWFuture]: { reps: 2, interval: 4, ease: 2.5, dueAt: now17 + 2 * dayMs17, status: 'mastered', wrongCount: 0 }
+            [qWFuture]: { reps: 2, interval: 4, ease: 2.5, dueAt: now17 + 2 * dayMs17, status: 'learning', wrongCount: 0 }
           },
           trouble: {
             [qW2]: { score: 4, wrongCount: 2, lastAt: now17 - 1000 }
@@ -1728,6 +1732,117 @@
           forecast7[0].isToday === true &&
           forecast7[0].count === 3 &&
           forecast7[2].count >= 1);
+
+        // ============================================================
+        // 18. SRS 5-Level, Decoupled Quiz, Locked Daily Batches & Due Topic Summaries
+        // ============================================================
+        // 18a. 4 learning levels never auto-master; level 5 mastered graduates out of SRS & trouble; preview has 5 keys
+        window.ToeicStore.resetAll();
+        const w18a = vocab[20].id;
+        const g1 = window.ToeicStore.reviewVocab(w18a, 'good');
+        const g2 = window.ToeicStore.reviewVocab(w18a, 'good');
+        const e1 = window.ToeicStore.reviewVocab(w18a, 'easy');
+        const prev5 = window.ToeicStore.previewSrsIntervals(w18a);
+        window.ToeicStore.recordTrouble(w18a, 'srs');
+        const m5 = window.ToeicStore.reviewVocab(w18a, 'mastered');
+        const dueAfterM5 = window.ToeicStore.getSrsDueQueue([vocab[20]], 20);
+        assert('18a SRS 5-Level Rules: good x2 & easy stay learning with dueAt > 0; mastered sets dueAt=0, clears trouble & leaves SRS queue; preview has 5 keys',
+          g1.status === 'learning' && g1.dueAt > 0 &&
+          g2.status === 'learning' && g2.dueAt > 0 &&
+          e1.status === 'learning' && e1.dueAt > 0 &&
+          Boolean(prev5.again && prev5.hard && prev5.good && prev5.easy && prev5.mastered && prev5.mastered.label === 'Rút khỏi SRS') &&
+          m5.status === 'mastered' && m5.dueAt === 0 &&
+          dueAfterM5.totalDue === 0 &&
+          !window.ToeicStore.getState().trouble[w18a]);
+
+        // 18b. recordQuizVocab never mutates reps, interval, ease, dueAt, or status
+        window.ToeicStore.resetAll();
+        const w18b = vocab[21].id;
+        const beforeQuizRec = window.ToeicStore.reviewVocab(w18b, 'good');
+        const snapB = { reps: beforeQuizRec.reps, interval: beforeQuizRec.interval, ease: beforeQuizRec.ease, dueAt: beforeQuizRec.dueAt, status: beforeQuizRec.status };
+        window.ToeicStore.recordQuizVocab(w18b, false, 'match');
+        const afterQuizRec = window.ToeicStore.getState().vocab[w18b];
+        assert('18b Decoupled Quiz: recordQuizVocab(false, match) increments wrongCount & trouble without altering SRS schedule',
+          afterQuizRec.wrongCount === 1 &&
+          Boolean(window.ToeicStore.getState().trouble[w18b]) &&
+          afterQuizRec.reps === snapB.reps &&
+          afterQuizRec.interval === snapB.interval &&
+          afterQuizRec.ease === snapB.ease &&
+          afterQuizRec.dueAt === snapB.dueAt &&
+          afterQuizRec.status === snapB.status);
+
+        // 18c. Locked daily batch (17-word topic, dailyGoal=10): Day 1 locks 10 words; Day 2 yields exact remaining 7 words
+        window.ToeicStore.resetAll();
+        window.ToeicStore.setDailyGoal(10);
+        const mock17Words = Array.from({ length: 17 }, (_, idx) => ({ id: `mock17_w${idx + 1}`, word: `Word${idx + 1}`, pos: 'n', ipa: '/wɜːrd/', meaning: `Nghĩa ${idx + 1}`, example: 'Example.' }));
+        const mock17Set = { id: 'mock-set-17', title: 'Mock 17', words: mock17Words };
+        const day1BatchA = window.ToeicStore.getDailyBatch(mock17Set);
+        window.ToeicStore.reviewVocab(mock17Words[0].id, 'good');
+        const day1BatchB = window.ToeicStore.getDailyBatch(mock17Set);
+        // Simulate all 10 words of Day 1 studied & batch dated yesterday
+        mock17Words.slice(0, 10).forEach(w => window.ToeicStore.reviewVocab(w.id, 'good'));
+        const curSt18c = window.ToeicStore.getState();
+        curSt18c.dailyBatches['mock-set-17'].date = '2020-01-01';
+        const day2Batch = window.ToeicStore.getDailyBatch(mock17Set);
+        assert('18c Locked Daily Batch: Day 1 stays locked at 10 words after rating #1; Day 2 yields remaining 7 words with remainingUnstudied=0',
+          day1BatchA.words.length === 10 &&
+          day1BatchA.remainingUnstudied === 7 &&
+          day1BatchB.words.length === 10 &&
+          day1BatchB.words[0].id === 'mock17_w1' &&
+          day1BatchB.words[9].id === 'mock17_w10' &&
+          day2Batch.words.length === 7 &&
+          day2Batch.words[0].id === 'mock17_w11' &&
+          day2Batch.remainingUnstudied === 0);
+
+        // 18d. getDueTopicSummaries returns only topics with due learning words (excludes mastered/new/virtual) & scoped getSrsForecast
+        window.ToeicStore.resetAll();
+        const now18d = Date.now();
+        const set0 = sets[0];
+        const set1 = sets[1];
+        window.ToeicStore.importJson(JSON.stringify({
+          vocab: {
+            [set0.words[0].id]: { reps: 1, interval: 1, ease: 2.5, dueAt: now18d - 10000, status: 'learning', wrongCount: 0, favorite: true },
+            [set0.words[1].id]: { reps: 2, interval: 0, ease: 2.5, dueAt: 0, status: 'mastered', wrongCount: 0, favorite: false },
+            [set1.words[0].id]: { reps: 1, interval: 1, ease: 2.5, dueAt: now18d + 2 * dayMs17, status: 'learning', wrongCount: 0, favorite: false }
+          }
+        }));
+        const dueTopics = window.ToeicStore.getDueTopicSummaries();
+        const fSet0 = window.ToeicStore.getSrsForecast(7, set0.words);
+        const fSet1 = window.ToeicStore.getSrsForecast(7, set1.words);
+        assert('18d Due Topic Summaries & Scoped Forecast: only topics with due learning words appear, no virtual sets, scoped forecast matches',
+          dueTopics.length === 1 &&
+          dueTopics[0].set.id === set0.id &&
+          dueTopics[0].dueCount === 1 &&
+          !dueTopics.some(d => d.set.isVirtual) &&
+          fSet0[0].count === 1 &&
+          fSet1[0].count === 0 &&
+          fSet1[2].count === 1);
+
+        // 18e. ToeicSync.mergeStates merges dailyBatches by newer date/createdAt and purges batches <= maxReset
+        const bReset = tBase + 30000;
+        const mergedBatchesState = window.ToeicSync.mergeStates(
+          {
+            resetAt: bReset,
+            updatedAt: bReset + 5000,
+            dailyBatches: {
+              'set-1': { date: '2026-12-25', goal: 10, wordIds: ['a', 'b'], createdAt: bReset + 4000 },
+              'set-2': { date: '2026-12-24', goal: 10, wordIds: ['old'], createdAt: bReset + 1000 }
+            }
+          },
+          {
+            resetAt: 0,
+            updatedAt: bReset + 6000,
+            dailyBatches: {
+              'set-1': { date: '2026-12-25', goal: 10, wordIds: ['x'], createdAt: bReset + 2000 },
+              'set-2': { date: '2026-12-25', goal: 10, wordIds: ['newer'], createdAt: bReset + 3000 },
+              'set-stale': { date: '2026-12-20', goal: 10, wordIds: ['stale'], createdAt: bReset - 1000 }
+            }
+          }
+        );
+        assert('18e Sync DailyBatches: mergeStates picks newer date/createdAt & purges pre-reset batches',
+          mergedBatchesState.dailyBatches['set-1']?.wordIds[0] === 'a' &&
+          mergedBatchesState.dailyBatches['set-2']?.wordIds[0] === 'newer' &&
+          !mergedBatchesState.dailyBatches['set-stale']);
       } finally {
         Storage.prototype.setItem = origSetItem;
         window.fetch = origFetch;
