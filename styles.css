@@ -2601,6 +2601,11 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
     min-width: 40px;
     min-height: 40px;
   }
+  .mobile-top-btn[aria-current="page"] {
+    background: var(--accent-primary-soft);
+    color: var(--accent-primary);
+    border-color: var(--accent-primary);
+  }
   .dual-ipa-play,
   .dual-ipa-group.is-compact .dual-ipa-play,
   .dual-ipa-group.is-inline .dual-ipa-play {
@@ -2668,7 +2673,7 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
     width: 100%;
     justify-content: flex-start;
     padding-top: var(--space-2);
-    border-top: 1px dashed var(--border-subtle);
+    border-top: 1px dashed var(--border-default);
   }
 }
 
@@ -2895,10 +2900,10 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
   font-size: 0.78rem;
 }
 .fc-back-body {
-  flex: 1;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  margin: auto 0;
   gap: var(--space-2);
   padding: var(--space-1) 0;
   text-align: center;
@@ -3005,6 +3010,10 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
 }
 
 @media (max-width: 768px) {
+  .mode-chip {
+    min-height: 44px;
+    padding: 6px 12px;
+  }
   .main-content {
     padding: var(--space-2) var(--space-3) 5.5rem;
   }

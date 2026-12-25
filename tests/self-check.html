@@ -1,0 +1,1562 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>TOEIC VOCAB — Self-Check Suite</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230369a1' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M9 12l2 2 4-4'/%3E%3C/svg%3E" />
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; line-height: 1.6; background: #0b1120; color: #f8fafc; }
+    .pass { color: #4ade80; font-weight: 700; }
+    .fail { color: #f87171; font-weight: 700; }
+    pre { background: #111827; border: 1px solid rgba(148,163,184,0.2); padding: 1rem; border-radius: 12px; overflow-x: auto; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>TOEIC VOCAB — Automated Self-Check</h1>
+  <div id="results">Đang chạy kiểm tra...</div>
+
+  <!-- TOEIC VOCAB Static Modules (strict SPEC.md load order) -->
+  <script src="../js/vocab-sets-1.js"></script>
+  <script src="../js/vocab-sets-2.js"></script>
+  <script src="../js/vocab-sets-3.js"></script>
+  <script src="../js/vocab-sets-4.js"></script>
+  <script src="../js/data-vocab.js"></script>
+  <script src="../js/vocab-enrichment.js"></script>
+  <script src="../js/store.js"></script>
+  <script src="../js/sync.js"></script>
+  <script src="../js/tts.js"></script>
+  <script src="../js/dictionary.js"></script>
+  <script src="../js/speech-ai.js"></script>
+  <script>
+    (async function () {
+      const log = [];
+      let passed = 0;
+      let failed = 0;
+
+      function assert(name, condition) {
+        if (condition) { passed++; log.push(`PASS: ${name}`); }
+        else { failed++; log.push(`FAIL: ${name}`); }
+      }
+
+      // Helper: build a tiny valid 16kHz mono PCM WAV Blob for offline AudioContext/ONNX decode tests
+      function makeSilentWavBlob(durationSec = 0.25, sampleRate = 16000) {
+        const numSamples = Math.max(1, Math.floor(durationSec * sampleRate));
+        const buf = new ArrayBuffer(44 + numSamples * 2);
+        const view = new DataView(buf);
+        const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+        writeStr(0, 'RIFF');
+        view.setUint32(4, 36 + numSamples * 2, true);
+        writeStr(8, 'WAVE');
+        writeStr(12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, sampleRate, true);
+        view.setUint32(28, sampleRate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeStr(36, 'data');
+        view.setUint32(40, numSamples * 2, true);
+        for (let i = 0; i < numSamples; i++) {
+          view.setInt16(44 + i * 2, Math.round(Math.sin(i * 0.1) * 1200), true);
+        }
+        return new Blob([buf], { type: 'audio/wav' });
+      }
+
+      function reloadScript(src) {
+        return new Promise((resolve, reject) => {
+          const s = document.createElement('script');
+          s.src = src;
+          s.onload = () => { s.remove(); resolve(); };
+          s.onerror = err => { s.remove(); reject(err); };
+          document.head.appendChild(s);
+        });
+      }
+
+      const sets = window.TOEIC_SETS || [];
+      const vocab = window.TOEIC_VOCAB || [];
+
+      // Strict isolation backups
+      const LEGACY_STORAGE_KEY = 'toeic_' + ['open', 'quiz'].join('') + '_v2';
+      const vocabStateBackup = localStorage.getItem('toeic_vocab_v1');
+      const legacyStateBackup = localStorage.getItem(LEGACY_STORAGE_KEY);
+      const fullDictCacheBackup = localStorage.getItem('toeic_full_dict_cache_v1');
+      const audioCacheBackup = localStorage.getItem('toeic_dict_audio_cache_v2');
+      const storeExportBackup = window.ToeicStore.exportJson();
+      const origStoreRef = window.ToeicStore;
+      const origDictRef = window.ToeicDictionary;
+      const origFetch = window.fetch;
+      const origSetItem = Storage.prototype.setItem;
+
+      try {
+        // ============================================================
+        // 1. Baseline Dataset & R4 Integrity Checks (44 sets / 2,106 rows)
+        // ============================================================
+        assert(`Loaded all 44 PDF topics (got ${sets.length})`, sets.length === 44);
+        assert(`Loaded > 1,800 PDF vocabulary rows (got ${vocab.length})`, vocab.length === 2106);
+        assert('Every word has unique ID, word, pos, ipa (with /.../), meaning, example',
+          new Set(vocab.map(v => v.id)).size === vocab.length &&
+          vocab.every(v => v.word && v.pos && v.ipa && v.meaning && v.example &&
+            String(v.ipa).split(';').every(seg => /\/[^/]+\//.test(seg.trim()))));
+
+        // ============================================================
+        // 2. R1 & R2 Rebrand, R&L Removal & Migration Contracts
+        // ============================================================
+        const statsInit = window.ToeicStore.getStats();
+        assert('R2: TOEIC_READING / TOEIC_LISTENING and Store R&L APIs completely removed',
+          window.TOEIC_READING === undefined &&
+          window.TOEIC_LISTENING === undefined &&
+          window.ToeicStore.recordReadingAnswer === undefined &&
+          window.ToeicStore.recordListeningAnswer === undefined &&
+          window.ToeicStore.getToeicAnalytics === undefined &&
+          !('readingAnswered' in statsInit) &&
+          !('readingCorrect' in statsInit) &&
+          !('listeningAnswered' in statsInit) &&
+          !('listeningCorrect' in statsInit));
+
+        const exportedInit = JSON.parse(window.ToeicStore.exportJson());
+        assert('R1/R2: exportJson() excludes reading, listening, and settings.showTactics',
+          !('reading' in exportedInit) &&
+          !('listening' in exportedInit) &&
+          !('showTactics' in (exportedInit.settings || {})));
+
+        // Cold-start migration from legacy storage key -> toeic_vocab_v1
+        localStorage.removeItem('toeic_vocab_v1');
+        localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify({
+          dailyGoal: 30,
+          streak: 7,
+          xp: 420,
+          bestDashScore: 88,
+          vocab: { [vocab[0].id]: { reps: 2, interval: 4, ease: 2.5, dueAt: Date.now() + 86400000, status: 'mastered', wrongCount: 0, favorite: true } },
+          reading: { r5_01: { correct: true } },
+          listening: { l1_01: { correct: false } },
+          customSets: [{ id: 'custom-mig', title: 'Migrated', isCustom: true, count: 1, words: [vocab[0]] }],
+          settings: { theme: 'light', ttsRate: 1.0, ttsAccent: 'en-GB', showTactics: true }
+        }));
+        await reloadScript('../js/store.js');
+        const migratedState = window.ToeicStore.getState();
+        const migratedRaw = JSON.parse(localStorage.getItem('toeic_vocab_v1') || '{}');
+        assert('R1/M2: Cold-start migration from legacy key -> toeic_vocab_v1 preserves SRS/XP/customSets, strips R&L, removes legacy key',
+          migratedState.streak === 7 &&
+          migratedState.xp === 420 &&
+          migratedState.vocab[vocab[0].id]?.favorite === true &&
+          migratedState.customSets.length === 1 &&
+          migratedState.settings.theme === 'light' &&
+          !('reading' in migratedRaw) &&
+          !('listening' in migratedRaw) &&
+          !('showTactics' in (migratedRaw.settings || {})) &&
+          localStorage.getItem(LEGACY_STORAGE_KEY) === null);
+
+        // Corrupt legacy JSON must NOT wipe legacy storage key
+        localStorage.removeItem('toeic_vocab_v1');
+        localStorage.setItem(LEGACY_STORAGE_KEY, '{CORRUPT_LEGACY_JSON');
+        await reloadScript('../js/store.js');
+        assert('R1/M2: Corrupt legacy JSON preserves legacy key intact without throwing',
+          localStorage.getItem(LEGACY_STORAGE_KEY) === '{CORRUPT_LEGACY_JSON' &&
+          typeof window.ToeicStore.getState().xp === 'number');
+
+        // Restore original store reference & verify importJson() legacy stripping
+        window.ToeicStore = origStoreRef;
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
+        const legacyImported = window.ToeicStore.importJson(JSON.stringify({
+          xp: 150,
+          vocab: { [vocab[1].id]: { reps: 1, interval: 1, ease: 2.5, dueAt: Date.now(), status: 'learning', wrongCount: 1, favorite: false } },
+          reading: { r5_02: { correct: false } },
+          listening: { l2_01: { correct: true } },
+          settings: { theme: 'dark', showTactics: false }
+        }));
+        assert('R1/M2: importJson() accepts legacy backup, strips reading/listening/showTactics, defaults trouble & dictHistory',
+          legacyImported.xp === 150 &&
+          !('reading' in legacyImported) &&
+          !('listening' in legacyImported) &&
+          !('showTactics' in legacyImported.settings) &&
+          typeof legacyImported.trouble === 'object' &&
+          Array.isArray(legacyImported.dictHistory));
+
+        // ============================================================
+        // 3. Baseline AI, IPA & PDF Audit Checks
+        // ============================================================
+        const dictOk = window.ToeicAI.gradeDictation('Abide by!', 'Abide by');
+        assert('Dictation ignores punctuation/case', dictOk.exact && dictOk.pct === 100);
+
+        const tokensTh = window.ToeicAI.tokenizeIPA('/ˈθɜːr.oʊ.li/');
+        assert('IPA tokenizer parses stress + multi-char phonemes (/θ/, /ɜːr/, /oʊ/)',
+          tokensTh.some(t => t.isStress && t.symbol === 'ˈ') &&
+          tokensTh.some(t => t.symbol === 'θ') &&
+          tokensTh.some(t => t.symbol === 'ɜːr') &&
+          tokensTh.some(t => t.symbol === 'oʊ'));
+
+        const aligned = window.ToeicAI.alignPhonemes(
+          window.ToeicAI.tokenizeIPA('/rɪˈsiːt/'),
+          window.ToeicAI.tokenizeIPA('/rɪˈsiː/')
+        );
+        assert('Phoneme aligner flags dropped final /t/ as miss',
+          aligned[aligned.length - 1].symbol === 't' && aligned[aligned.length - 1].status === 'miss');
+
+        const grm = window.ToeicAI.evaluateSentenceLocally('We signed the agreement yesterday.', vocab[0]);
+        assert('Local grammar evaluator detects target word and scores >= 80', grm.termUsed === true && grm.score >= 80);
+
+        const dynRead = window.ToeicAI.buildSetReadingLocally(sets[0], sets[0].words.slice(0, 5));
+        assert('Dynamic Set Reading generates passage + questions', dynRead.sentences.length >= 4 && dynRead.questions.length === 2);
+
+        const conduciveWord = vocab.find(v => v.word === 'Conducive');
+        assert('PDF typo Conductive /kənˈduːktɪv/ fixed to Conducive /kənˈduː.sɪv/',
+          Boolean(conduciveWord && conduciveWord.ipa === '/kənˈduː.sɪv/'));
+
+        const resumeWords = vocab.filter(v => v.word === 'Résumé');
+        assert('Resume (n) uses accented Résumé to prevent TTS verb mispronunciation', resumeWords.length >= 2);
+
+        // ============================================================
+        // 4. Baseline Store 4-level SRS, Custom Set, Trouble Queue & Share
+        // ============================================================
+        window.ToeicStore.resetAll();
+        const rAgain = window.ToeicStore.reviewVocab(vocab[0].id, 'again');
+        assert('SRS Again increments wrongCount', rAgain.status === 'learning' && rAgain.wrongCount === 1);
+        const rEasy = window.ToeicStore.reviewVocab(vocab[1].id, 'easy');
+        assert('SRS Easy marks mastered', rEasy.status === 'mastered' && rEasy.interval >= 4);
+
+        const created = window.ToeicStore.addCustomSet('Test Set', 'Stipulate | /ˈstɪp.jə.leɪt/ | Quy định\nInvoice - Hóa đơn');
+        assert('Custom Set parses multiple formats', created.count === 2 && window.ToeicStore.getSetById(created.id).count === 2);
+
+        window.ToeicStore.recordDashScore(120);
+        assert('Word Dash best score saved', window.ToeicStore.getState().bestDashScore === 120);
+
+        window.ToeicStore.recordSpeakingResult('thoroughly', {
+          overallScore: 76,
+          engine: 'local-ipa',
+          words: [{ phonemes: [{ symbol: 'θ', isStress: false, status: 'miss' }, { symbol: 't', isStress: false, status: 'warn' }] }]
+        });
+        assert('Weak IPA phonemes recorded in store', window.ToeicStore.getWeakPhonemes(5).some(p => p.symbol === 'θ'));
+
+        const encoded = window.ToeicStore.encodeCustomSetShare(created);
+        const imported = window.ToeicStore.importSharedSetPayload(encoded);
+        assert('Share link encode/import roundtrip works', imported.count === 2 && imported.title.includes('Test Set'));
+
+        // R3 Trouble Queue contract
+        window.ToeicStore.resetAll();
+        const tw1 = vocab[2];
+        const tw2 = vocab[3];
+        const tw3 = vocab[4];
+        window.ToeicStore.reviewVocab(tw1.id, 'again'); // srsLapses = 1, score = 2
+        window.ToeicStore.recordQuizVocab(tw2.id, false, 'match'); // quizErrors = 1, srsLapses = 0
+        window.ToeicStore.recordTrouble(tw3.id, 'dictation');
+        window.ToeicStore.recordTrouble(tw3.id, 'speaking');
+        const tStats = window.ToeicStore.getTroubleStats();
+        const weakVirtual = window.ToeicStore.getSetById('virtual-weak');
+        const qBefore = window.ToeicStore.getTroubleQueue(30);
+        const qZero = window.ToeicStore.getTroubleQueue(0);
+        window.ToeicStore.recordTrouble('orphaned_nonexistent_word_id', 'quiz');
+        const tStatsOrphan = window.ToeicStore.getTroubleStats();
+        const sStatsOrphan = window.ToeicStore.getStats();
+        const qInfOrphan = window.ToeicStore.getTroubleQueue(Infinity);
+
+        // Graduate tw2 via 2 consecutive correct answers while preserving vocab[tw2.id].wrongCount
+        window.ToeicStore.resolveTroubleStep(tw2.id, true);
+        const stillInAfter1 = Boolean(window.ToeicStore.getState().trouble[tw2.id]);
+        const gradRes = window.ToeicStore.resolveTroubleStep(tw2.id, true);
+        const inAfter2 = Boolean(window.ToeicStore.getState().trouble[tw2.id]);
+        assert('R3: Trouble Queue tracks reason separation, aligns with virtual-weak, getTroubleQueue(0)===[], ignores orphaned IDs, and graduates on 2-streak',
+          tStats.total === 3 &&
+          tStats.srsLapses === 1 &&
+          tStats.quizErrors === 1 &&
+          tStats.dictErrors === 1 &&
+          tStats.speakFails === 1 &&
+          qZero.length === 0 &&
+          tStatsOrphan.total === qInfOrphan.length &&
+          sStatsOrphan.troubleCount === qInfOrphan.length &&
+          weakVirtual.count === qBefore.length &&
+          qBefore[0].id === tw3.id &&
+          stillInAfter1 === true &&
+          Boolean(gradRes && gradRes.graduated) &&
+          inAfter2 === false &&
+          window.ToeicStore.getState().vocab[tw2.id].wrongCount === 1);
+
+        // ============================================================
+        // 5. R3 Enrichment Datasets & Question Builders
+        // ============================================================
+        const confPairs = window.TOEIC_CONFUSABLE_PAIRS || [];
+        const paraPairs = window.TOEIC_PARAPHRASE_PAIRS || [];
+        const collocsCount = Object.keys(window.TOEIC_COLLOCATIONS || {}).length;
+        assert(`R3: Enrichment datasets loaded (confusable=${confPairs.length}>=40, paraphrase=${paraPairs.length}>=40, collocations=${collocsCount}>=200)`,
+          confPairs.length >= 40 && paraPairs.length >= 40 && collocsCount >= 200);
+
+        const bringForCloze = vocab.find(v => v.word === 'Bring (someone) in');
+        const clozeBring = window.ToeicEnrichment.buildClozeQuestion(bringForCloze, [bringForCloze]);
+        const clozeFallback = window.ToeicEnrichment.buildClozeQuestion(
+          { id: 'tmp_inflect', word: 'Implement', pos: 'v', meaning: 'Thực hiện', example: 'The company implemented the policy.' },
+          []
+        );
+        const abideForCol = vocab.find(v => v.word === 'Abide by');
+        const colQ = window.ToeicEnrichment.buildCollocationQuestion(abideForCol, vocab);
+        const advWord = vocab.find(v => v.word === 'Advertise');
+        const advFamWord = vocab.find(v => v.word === 'Advertisement');
+        const famQ = window.ToeicEnrichment.buildFamilyQuestion(advWord, id => vocab.find(w => w.id === id));
+        assert('R3: buildClozeQuestion (incl. 1-word pool, stem fallback & Bring (someone) in acceptedAnswers), buildCollocationQuestion, and buildFamilyQuestion work cleanly',
+          Boolean(clozeBring && clozeBring.stem.includes('______') && clozeBring.options.length === 4 && clozeBring.options.includes(bringForCloze.word) &&
+            Array.isArray(clozeBring.acceptedAnswers) && clozeBring.acceptedAnswers.includes('bring in') && clozeBring.acceptedAnswers.includes('bring someone in')) &&
+          Boolean(clozeFallback && clozeFallback.stem.includes('______') && clozeFallback.options.length === 4) &&
+          Boolean(colQ && colQ.stem.includes('______') && colQ.options.length === 4 && colQ.options.includes(colQ.answer)) &&
+          Boolean(famQ && famQ.stem.includes('______') && famQ.options.length === 4 && famQ.familyWords.some(f => f.id === advFamWord.id)));
+
+        const c22 = confPairs.find(p => p.id === 'conf_22');
+        const c39 = confPairs.find(p => p.id === 'conf_39');
+        const c42 = confPairs.find(p => p.id === 'conf_42');
+        const dupCloze = window.ToeicEnrichment.buildClozeQuestion(
+          { id: 'tmp_dup', word: 'Audit', pos: 'n', topicEn: 'Finance', meaning: 'Kiểm toán', example: 'The Audit team finished the Audit early.' },
+          []
+        );
+        const leakCloze = window.ToeicEnrichment.buildClozeQuestion(
+          { id: 'tmp_leak', word: 'Marketing', pos: 'n', topicEn: 'Marketing', meaning: 'Tiếp thị', example: 'In our Marketing department, Marketing drives growth.' },
+          []
+        );
+        const dupFam = window.ToeicEnrichment.buildFamilyQuestion(
+          { id: 'tmp_dup_fam', setId: 'set-01', word: 'Audit', pos: 'n', topicEn: 'Finance', meaning: 'Kiểm toán', example: 'The Audit team finished the Audit early.', familyIds: [vocab[0].id] },
+          id => vocab.find(w => w.id === id)
+        );
+        const leakFam = window.ToeicEnrichment.buildFamilyQuestion(
+          { id: 'tmp_leak_fam', setId: 'set-02', word: 'Marketing', pos: 'n', topicEn: 'Marketing', meaning: 'Tiếp thị', example: 'In our Marketing department, Marketing drives growth.', familyIds: [vocab[0].id] },
+          id => vocab.find(w => w.id === id)
+        );
+        assert('Reg Gate2: conf_22/conf_39/conf_42 stems fit base options, and buildClozeQuestion/buildFamilyQuestion mask globally without leaking topicEn',
+          Boolean(c22 && c22.quiz[0].stem.includes('regulations ______') && !c22.quiz[0].stem.includes('are ______')) &&
+          Boolean(c39 && c39.quiz[0].stem.includes('corporate ______') && c39.quiz[1].stem.includes('retail ______')) &&
+          Boolean(c42 && c42.quiz[0].stem.includes('to ______') && c42.quiz[1].stem.includes('to ______')) &&
+          Boolean(dupCloze && !/\baudit\b/i.test(dupCloze.stem) && dupCloze.stem.split('______').length - 1 === 2) &&
+          Boolean(leakCloze && leakCloze.stem.includes('______') && !/\bmarketing\b/i.test(leakCloze.stem)) &&
+          Boolean(dupFam && !/\baudit\b/i.test(dupFam.stem) && dupFam.stem.split('______').length - 1 === 2) &&
+          Boolean(leakFam && leakFam.stem.includes('______') && !/\bmarketing\b/i.test(leakFam.stem)));
+
+        // ============================================================
+        // 6. R1-A & R4: Full 2,106-Item IPA, Phrase & Heteronym Audit
+        // ============================================================
+        let failedIpaTokens = 0;
+        let failedPhraseResolve = 0;
+        let failedTargetIpa = 0;
+        for (const w of vocab) {
+          const toks = window.ToeicAI.tokenizeIPA(w.ipa);
+          if (!toks.some(t => !t.isStress && t.symbol)) failedIpaTokens++;
+          const resolved = await window.ToeicAI.resolvePhraseIPA(w.word, w.ipa, { allowApiLookup: false });
+          if (!Array.isArray(resolved) || !resolved.some(rw => !rw.nonGraded && rw.phonemes && rw.phonemes.some(p => !p.isStress))) {
+            failedPhraseResolve++;
+          }
+          const targetIpa = window.ToeicTTS.resolveTargetIPA(w.word, w.pos, w.ipa);
+          if (!targetIpa || typeof targetIpa !== 'string') failedTargetIpa++;
+        }
+        assert(`R1-A/R4: All ${vocab.length} vocab items tokenize + resolvePhraseIPA + resolveTargetIPA without empty phonemes`,
+          failedIpaTokens === 0 && failedPhraseResolve === 0 && failedTargetIpa === 0);
+
+        const bringItem = vocab.find(v => v.word === 'Bring (someone) in');
+        const bringResolved = await window.ToeicAI.resolvePhraseIPA('Bring (someone) in', bringItem ? bringItem.ipa : '', { allowApiLookup: false });
+        assert('R1-A: "Bring (someone) in" marks (someone) nonGraded and aligns bring + in',
+          Boolean(bringItem && bringItem.spokenText === 'Bring someone in') &&
+          bringResolved.length === 3 &&
+          bringResolved[0].phonemes.some(p => !p.isStress) &&
+          bringResolved[1].nonGraded === true &&
+          bringResolved[2].phonemes.some(p => !p.isStress));
+
+        const specialPhraseChecks = [
+          { word: 'ATM', minWords: 1 },
+          { word: 'Work-life balance', minWords: 3 },
+          { word: 'Over-the-counter medicine', minWords: 4 },
+          { word: 'Time-consuming', minWords: 1 },
+          { word: "Pharmacist's advice", minWords: 2 }
+        ];
+        let specialOk = true;
+        for (const sp of specialPhraseChecks) {
+          const item = vocab.find(v => v.word === sp.word);
+          if (!item) { specialOk = false; continue; }
+          const res = await window.ToeicAI.resolvePhraseIPA(item.word, item.ipa, { allowApiLookup: false });
+          const gradable = res.filter(r => !r.nonGraded && r.phonemes && r.phonemes.some(p => !p.isStress));
+          if (gradable.length < sp.minWords) specialOk = false;
+        }
+        assert('R1-A: Special phrases (ATM, Work-life balance, Over-the-counter medicine, Time-consuming, Pharmacist\'s advice) resolve cleanly', specialOk);
+
+        const heteronymPairs = [
+          ['record', 'n', 'v'],
+          ['present', 'n', 'v'],
+          ['contract', 'n', 'v'],
+          ['produce', 'n', 'v'],
+          ['resume', 'n', 'v'],
+          ['estimate', 'n', 'v'],
+          ['reject', 'n', 'v'],
+          ['defect', 'n', 'v'],
+          ['transfer', 'n', 'v'],
+          ['address', 'n', 'v'],
+          ['refund', 'n', 'v'],
+          ['discount', 'n', 'v'],
+          ['project', 'n', 'v'],
+          ['research', 'n', 'v'],
+          ['update', 'n', 'v'],
+          ['upgrade', 'n', 'v'],
+          ['overcharge', 'n', 'v'],
+          ['rework', 'n', 'v'],
+          ['escort', 'n', 'v'],
+          ['refill', 'n', 'v']
+        ];
+        const hetResults = heteronymPairs.map(([w, posA, posB]) => {
+          const a = window.ToeicTTS.resolveTargetIPA(w, posA, '');
+          const b = window.ToeicTTS.resolveTargetIPA(w, posB, '');
+          return Boolean(a && b && a !== b);
+        });
+        const auditHetWords = ['Research', 'Update', 'Upgrade', 'Overcharge', 'Rework', 'Escort', 'Refill', 'Defect'];
+        const auditCatalogSplitOk = auditHetWords.every(wName => {
+          const matches = vocab.filter(v => v.word === wName);
+          return matches.length > 0 && matches.every(m => m.ipaByPos && m.ipaByPos.n && m.ipaByPos.v && m.ipaByPos.n !== m.ipaByPos.v);
+        });
+        const defectRow = vocab.find(v => v.word === 'Defect');
+        const candidateWord = vocab.find(v => v.word === 'Candidate' && Array.isArray(v.ipaVariants) && v.ipaVariants.length >= 2);
+        assert('R1-A/R4: resolveTargetIPA + catalog split n vs v on 20 TOEIC heteronyms (incl. Research/Update/Upgrade/Overcharge/Rework/Escort/Refill/Defect) + Defect verb meaning',
+          hetResults.every(Boolean) &&
+          auditCatalogSplitOk &&
+          Boolean(defectRow && defectRow.meaning.includes('(v)')) &&
+          Boolean(candidateWord && candidateWord.ipaVariants.length >= 2));
+
+        // ============================================================
+        // 7. R1-B: Multi-Provider Human Audio Fallback & Explicit Warnings
+        // ============================================================
+        const statusEvents = [];
+        const domStatusEvents = [];
+        const unsubAudio = window.ToeicTTS.onStatusChange(s => statusEvents.push(s));
+        const onAudioDomEvent = ev => domStatusEvents.push(ev.detail);
+        window.addEventListener('toeic:audio-status', onAudioDomEvent);
+
+        try {
+          window.ToeicTTS._setProvidersForTest({
+            isOnline: () => true,
+            lookupProvider1: async () => [],
+            lookupProvider2: async () => [{ audio: 'https://upload.wikimedia.org/En-us-receipt.ogg', text: '', accent: 'en-US', provider: 'Wiktionary / Wikimedia Commons' }],
+            playUrl: async () => true,
+            speakTTS: () => true
+          });
+          const stP2 = await window.ToeicTTS.speak('receipt', { pos: 'n', ipa: '/rɪˈsiːt/' });
+          assert('R1-B: Provider 1 fail + Provider 2 hit -> verifiedHuman: true, source: wiktionary-commons, played: true',
+            stP2.verifiedHuman === true && stP2.source === 'wiktionary-commons' && stP2.played === true && stP2.warningReason === '');
+
+          window.ToeicTTS._setProvidersForTest({
+            isOnline: () => true,
+            lookupProvider1: async () => [{ audio: 'https://api.dictionaryapi.dev/media/record-noun.mp3', text: '/ˈrek.ərd/', accent: 'en-US', provider: 'Free Dictionary API' }],
+            lookupProvider2: async () => [{ audio: 'https://commons.wikimedia.org/En-us-record-verb.ogg', posHint: 'v', text: '', accent: 'en-US', provider: 'Wiktionary / Wikimedia Commons' }],
+            playUrl: async () => true,
+            speakTTS: () => true
+          });
+          const stHetP2 = await window.ToeicTTS.speak('record', { pos: 'v', ipa: '/rɪˈkɔːrd/' });
+          assert('R1-B: Heteronym wrong-POS in Provider 1 rejected and falls through to matching Provider 2',
+            stHetP2.verifiedHuman === true && stHetP2.source === 'wiktionary-commons' && stHetP2.audioUrl.includes('record-verb'));
+
+          window.ToeicTTS._setProvidersForTest({
+            isOnline: () => true,
+            lookupProvider1: async () => [{ audio: 'https://api.dictionaryapi.dev/media/record-noun.mp3', text: '/ˈrek.ərd/', accent: 'en-US', provider: 'Free Dictionary API' }],
+            lookupProvider2: async () => [],
+            playUrl: async () => true,
+            speakTTS: () => true
+          });
+          const stHetWarn = await window.ToeicTTS.speak('record', { pos: 'v', ipa: '/rɪˈkɔːrd/' });
+          assert('R1-B: Heteronym wrong-POS with no valid fallback emits verifiedHuman: false + warningReason',
+            stHetWarn.verifiedHuman === false && stHetWarn.source === 'tts-synthesized' && stHetWarn.warningReason.length > 0);
+
+          statusEvents.length = 0;
+          domStatusEvents.length = 0;
+          window.ToeicTTS._setProvidersForTest({
+            isOnline: () => true,
+            lookupProvider1: async () => [],
+            lookupProvider2: async () => [],
+            playUrl: async () => false,
+            speakTTS: () => true
+          });
+          const stPhraseWarn = await window.ToeicTTS.speak('abide by', { pos: 'phr v', ipa: '/əˈbaɪd baɪ/' });
+          assert('R1-B: Missing human audio / multi-word phrase emits verifiedHuman: false + status callbacks & event',
+            stPhraseWarn.verifiedHuman === false &&
+            Boolean(stPhraseWarn.warningReason) &&
+            statusEvents.some(s => s.verifiedHuman === false && s.text === 'abide by') &&
+            domStatusEvents.some(s => s.verifiedHuman === false && s.text === 'abide by'));
+
+          const capturedSpoken = [];
+          window.ToeicTTS._setProvidersForTest({
+            isOnline: () => true,
+            speakTTS: spoken => { capturedSpoken.push(spoken); return true; }
+          });
+          await window.ToeicTTS.speak('IT', { forceTTS: true });
+          await window.ToeicTTS.speak('it', { forceTTS: true });
+          await window.ToeicTTS.speak('Bring (someone) in', { forceTTS: true });
+          assert('R1-B: Case-aware TTS_OVERRIDES ("IT"->"I. T.", "it"->"it") and parenthetical cleanup',
+            capturedSpoken[0] === 'I. T.' &&
+            capturedSpoken[1] === 'it' &&
+            capturedSpoken[2] === 'Bring someone in');
+        } finally {
+          unsubAudio();
+          window.removeEventListener('toeic:audio-status', onAudioDomEvent);
+          window.ToeicTTS._setProvidersForTest(null);
+        }
+
+        // ============================================================
+        // 8. R4 Part B: Full English Dictionary (Mocked Online, XSS, file:// CORS, Cache LRU/Quota, Save)
+        // ============================================================
+        window.ToeicDictionary.clearCache();
+        window.ToeicStore.resetAll();
+
+        // 8.1 Online Free Dictionary API + forceProvider2: true no double-fetch
+        let dictApiCalls = 0;
+        let capturedAudioOpts = null;
+        window.ToeicDictionary._setProvidersForTest({
+          isOnline: () => true,
+          fetch: async url => {
+            if (String(url).includes('api.dictionaryapi.dev')) {
+              dictApiCalls++;
+              return new Response(JSON.stringify([{
+                word: 'resilient',
+                phonetics: [{ text: '/rɪˈzɪl.jənt/' }],
+                meanings: [{
+                  partOfSpeech: 'adjective',
+                  definitions: [{ definition: 'Able to recover quickly from difficulties.', example: 'Resilient teams adapt fast.', synonyms: ['adaptable'] }]
+                }]
+              }]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            return new Response('{}', { status: 404 });
+          },
+          lookupAudio: async (_word, opts) => {
+            capturedAudioOpts = opts;
+            return { usAudio: 'https://upload.wikimedia.org/En-us-resilient.ogg', ukAudio: '' };
+          }
+        });
+        const dictOnline = await window.ToeicDictionary.lookup('resilient', { skipCache: true });
+        assert('R4 Dict: Free Dictionary API lookup succeeds and calls lookupAudio with forceProvider2: true (no double-fetch)',
+          dictOnline.word === 'resilient' &&
+          dictOnline.source === 'free-dictionary-api' &&
+          dictApiCalls === 1 &&
+          Boolean(capturedAudioOpts && capturedAudioOpts.forceProvider2 === true) &&
+          dictOnline.audioUs.includes('En-us-resilient.ogg'));
+
+        // 8.2 Wiktionary REST HTML XSS sanitization + capitalized -> lowercase fallback
+        delete window.__toeicXssTriggered;
+        const wiktUrls = [];
+        window.ToeicDictionary._setProvidersForTest({
+          isOnline: () => true,
+          fetch: async url => {
+            const u = String(url);
+            wiktUrls.push(u);
+            if (u.includes('api.dictionaryapi.dev')) {
+              return new Response('{}', { status: 404 });
+            }
+            if (u.endsWith('/page/definition/ResilientWord')) {
+              return new Response('{}', { status: 404 });
+            }
+            if (u.endsWith('/page/definition/resilientword')) {
+              return new Response(JSON.stringify({
+                en: [{
+                  partOfSpeech: 'noun',
+                  definitions: [{
+                    definition: '<script>window.__toeicXssTriggered=1;<\/script><img src=x onerror="window.__toeicXssTriggered=2">A <b>plain</b> test definition.<style>body{display:none}</style>',
+                    examples: ['<i>Sample</i> usage here.']
+                  }]
+                }]
+              }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            return new Response('{}', { status: 404 });
+          },
+          lookupAudio: async () => null
+        });
+        const wiktRes = await window.ToeicDictionary.lookup('ResilientWord', { skipCache: true });
+        assert('R4 Dict: Wiktionary fallback tries lowercase on 404 and strips script/img/style HTML safely',
+          wiktRes.source === 'wiktionary' &&
+          wiktUrls.some(u => u.endsWith('/ResilientWord')) &&
+          wiktUrls.some(u => u.endsWith('/resilientword')) &&
+          window.__toeicXssTriggered === undefined &&
+          wiktRes.meanings[0].definitions[0].definition === 'A plain test definition.' &&
+          wiktRes.meanings[0].definitions[0].example === 'Sample usage here.');
+
+        // 8.3 file:// / CORS TypeError offline fallback
+        window.ToeicDictionary._setProvidersForTest({
+          isOnline: () => true,
+          fetch: async () => { throw new TypeError('Failed to fetch'); },
+          lookupAudio: async () => null
+        });
+        const corsCatalog = await window.ToeicDictionary.lookup('Agreement', { skipCache: true });
+        const corsUnknown = await window.ToeicDictionary.lookup('xyznotindict999', { skipCache: true });
+        assert('R4 Dict: fetch() CORS/TypeError degrades gracefully to offline-catalog / offline-miss without throwing',
+          corsCatalog.source === 'offline-catalog' &&
+          Boolean(corsCatalog.toeicMatch && corsCatalog.toeicMatch.meaning) &&
+          corsUnknown.status === 'offline-miss');
+
+        // 8.4 Cache eviction (>150 -> 120) and QuotaExceededError safety (ToeicStore intact)
+        window.ToeicDictionary.clearCache();
+        window.ToeicDictionary._setProvidersForTest({
+          isOnline: () => true,
+          fetch: async url => {
+            const w = decodeURIComponent(String(url).split('/').pop());
+            return new Response(JSON.stringify([{
+              word: w,
+              meanings: [{ partOfSpeech: 'noun', definitions: [{ definition: `Def for ${w}` }] }]
+            }]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          },
+          lookupAudio: async () => null
+        });
+        for (let i = 0; i < 151; i++) {
+          await window.ToeicDictionary.lookup(`lruword${i}`, { skipCache: true });
+        }
+        const statsAfter151 = window.ToeicDictionary.getCacheStats();
+
+        let quotaThrowCount = 0;
+        Storage.prototype.setItem = function (k, v) {
+          if (k === 'toeic_full_dict_cache_v1' && quotaThrowCount < 2) {
+            quotaThrowCount++;
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          return origSetItem.call(this, k, v);
+        };
+        const quotaRes = await window.ToeicDictionary.lookup('quotasafeword', { skipCache: true });
+        Storage.prototype.setItem = origSetItem;
+        const statsAfterQuota = window.ToeicDictionary.getCacheStats();
+        assert(`R4 Dict: toeic_full_dict_cache_v1 trims >150 entries to <=120 (got ${statsAfter151.count}) and handles QuotaExceededError (throws=${quotaThrowCount}, after=${statsAfterQuota.count}) without wiping store`,
+          statsAfter151.count === 120 &&
+          quotaRes.word === 'quotasafeword' &&
+          quotaThrowCount === 2 &&
+          statsAfterQuota.count > 0 &&
+          statsAfterQuota.count < statsAfter151.count &&
+          localStorage.getItem('toeic_vocab_v1') !== null);
+
+        // 8.5 Save Dictionary Word, saved-dict-words protection, and removeSavedDictionaryWord
+        const saveRes = window.ToeicStore.saveDictionaryWord(dictOnline);
+        const delProtected = window.ToeicStore.deleteCustomSet('saved-dict-words');
+        const savedCheck1 = window.ToeicStore.isDictionaryWordSaved('resilient');
+        const savedLenBefore = (window.ToeicStore.getSetById('saved-dict-words')?.words || []).length;
+        const removedOk = window.ToeicStore.removeSavedDictionaryWord('resilient');
+        const savedLenAfter = (window.ToeicStore.getSetById('saved-dict-words')?.words || []).length;
+        const savedCheck2 = window.ToeicStore.isDictionaryWordSaved('resilient');
+        assert('R4 Dict/Store: saveDictionaryWord creates dict_<slug> with non-empty fields, protects saved-dict-words, and removeSavedDictionaryWord works',
+          saveRes.saved === true &&
+          saveRes.wordItem.id === 'dict_resilient' &&
+          Boolean(saveRes.wordItem.pos && saveRes.wordItem.ipa && saveRes.wordItem.meaning && saveRes.wordItem.example) &&
+          delProtected === false &&
+          savedCheck1 === true &&
+          savedLenBefore === 1 &&
+          removedOk === true &&
+          savedLenAfter === 0 &&
+          savedCheck2 === false);
+
+        window.ToeicDictionary._setProvidersForTest(null);
+
+        // ============================================================
+        // 9. R2-A: Browser ONNX Model file:// & Offline/CDN Fallback
+        // ============================================================
+        const stFileBlocked = await window.ToeicAI.initPhonemeModel({ protocol: 'file:' });
+        assert('R2-A: initPhonemeModel on file:// transitions cleanly to file-blocked without throwing',
+          stFileBlocked.state === 'file-blocked' && stFileBlocked.device === 'none');
+
+        const stCdnOffline = await window.ToeicAI.initPhonemeModel({
+          protocol: 'http:',
+          online: false,
+          importer: () => Promise.reject(new Error('CDN offline'))
+        });
+        assert('R2-A: initPhonemeModel with rejecting importer transitions cleanly to offline-fallback',
+          stCdnOffline.state === 'offline-fallback' && window.ToeicAI.getPhonemeModelStatus().state === 'offline-fallback');
+
+        const mockImporter = async () => ({
+          env: { allowLocalModels: true, useBrowserCache: false, backends: { onnx: { wasm: { numThreads: 4 } } } },
+          pipeline: async (_task, _modelId, opts) => {
+            if (opts && typeof opts.progress_callback === 'function') {
+              opts.progress_callback({ progress: 100 });
+            }
+            return async () => ({ text: 'rɪsiːt' });
+          }
+        });
+        const stReady = await window.ToeicAI.initPhonemeModel({
+          protocol: 'http:',
+          online: true,
+          importer: mockImporter
+        });
+        const wavBlob = makeSilentWavBlob(0.25, 16000);
+        const onnxReport = await window.ToeicAI.gradePronunciation('receipt', { transcript: '', audioBlob: wavBlob });
+        await window.ToeicAI.initPhonemeModel({ protocol: 'file:' });
+        assert('R2-A: Mock ONNX importer initializes to ready on HTTP and routes gradePronunciation via onnx-phoneme',
+          stReady.state === 'ready' &&
+          onnxReport.engine === 'onnx-phoneme' &&
+          onnxReport.overallScore >= 90);
+
+        // ============================================================
+        // 10. R2-B: Strict Phoneme-Level Scoring
+        // ============================================================
+        const rExact = await window.ToeicAI.gradePronunciationFromPhonemes('receipt', '/rɪˈsiːt/', { inputType: 'ipa', allowApiLookup: false });
+        assert(`R2-B: Exact IPA match scores >= 95 (got ${rExact.overallScore})`,
+          rExact.overallScore >= 95 && rExact.errorSummary.substitutions === 0 && rExact.errorSummary.deletions === 0);
+
+        const rDropT = await window.ToeicAI.gradePronunciationFromPhonemes('receipt', '/rɪˈsiː/', { inputType: 'ipa', allowApiLookup: false });
+        const dropLastPh = rDropT.words[0]?.phonemes.filter(p => !p.isStress).slice(-1)[0];
+        assert(`R2-B: Dropped final /t/ penalized (word <= 70, got ${rDropT.words[0]?.score}) and flagged miss`,
+          rDropT.words[0]?.score <= 70 &&
+          rDropT.errorSummary.droppedEndings.length > 0 &&
+          Boolean(dropLastPh && dropLastPh.symbol === 't' && dropLastPh.status === 'miss'));
+
+        const rSheep = await window.ToeicAI.gradePronunciationFromPhonemes('sheep', '/ʃɪp/', { inputType: 'ipa', allowApiLookup: false });
+        const rThree = await window.ToeicAI.gradePronunciationFromPhonemes('three', '/triː/', { inputType: 'ipa', allowApiLookup: false });
+        assert(`R2-B: Vowel/consonant substitutions penalized (sheep=${rSheep.overallScore}/w=${rSheep.words[0].score}, three=${rThree.overallScore}/w=${rThree.words[0].score})`,
+          rSheep.overallScore <= 85 &&
+          rSheep.words[0].score <= 80 &&
+          rThree.overallScore < 85 &&
+          rSheep.words[0].phonemes.some(p => p.symbol === 'iː' && (p.status === 'warn' || p.status === 'miss')) &&
+          rThree.words[0].phonemes.some(p => p.symbol === 'θ' && (p.status === 'warn' || p.status === 'miss')));
+
+        const rInsert = await window.ToeicAI.gradePronunciationFromPhonemes('receipt', '/rɪˈsiːts/', { inputType: 'ipa', allowApiLookup: false });
+        assert(`R2-B: Extra inserted phoneme reported and penalized (ins=${rInsert.errorSummary.insertions}, score=${rInsert.overallScore}/w=${rInsert.words[0].score})`,
+          rInsert.errorSummary.insertions > 0 &&
+          rInsert.words[0].insertions.length > 0 &&
+          rInsert.overallScore < 100 &&
+          rInsert.words[0].score < 100);
+
+        const rMissingWord = await window.ToeicAI.gradePronunciationFromPhonemes('abide by', 'abide', { inputType: 'text', allowApiLookup: false });
+        assert(`R2-B: Missing word in phrase capped <= 55 (got ${rMissingWord.overallScore}) with missingWords=["by"]`,
+          rMissingWord.errorSummary.missingWords.includes('by') && rMissingWord.overallScore <= 55);
+
+        const rContinuous = await window.ToeicAI.gradePronunciationFromPhonemes('abide by', '/əbaɪdbaɪ/', { inputType: 'ipa', allowApiLookup: false });
+        assert(`R2-B: Continuous unspaced ONNX IPA stream aligns and scores >= 90 (got ${rContinuous.overallScore})`,
+          rContinuous.overallScore >= 90 && rContinuous.errorSummary.missingWords.length === 0);
+
+        const rOfflineNet = await window.ToeicAI.gradePronunciationLocal('receipt', {
+          transcript: '',
+          speechRecError: 'network',
+          audioUrl: 'blob:offline-mock'
+        });
+        assert('R2-B: Offline SpeechRecognition network error degrades gracefully to local-ipa offline guidance',
+          rOfflineNet.engine === 'local-ipa' &&
+          rOfflineNet.audioUrl === 'blob:offline-mock' &&
+          rOfflineNet.coaching.some(c => c.tag === 'Ngoại tuyến'));
+
+        // ============================================================
+        // 11. Word Family & Collocation Metadata + Regression Suite (9.1 – 9.5)
+        // ============================================================
+        const adv = vocab.find(v => v.word === 'Advertise');
+        const advN = vocab.find(v => v.word === 'Advertisement');
+        const internalW = vocab.find(v => v.word === 'Internal');
+        const terminalW = vocab.find(v => v.word === 'Terminal');
+        const abideW = vocab.find(v => v.word === 'Abide by');
+        assert('Word familyIds link Advertise<->Advertisement without false positives, and collocations exist',
+          Boolean(adv && advN && adv.familyIds.includes(advN.id) && advN.familyIds.includes(adv.id)) &&
+          Boolean(!internalW || !terminalW || !internalW.familyIds.includes(terminalW.id)) &&
+          Boolean(abideW && Array.isArray(abideW.collocations) && abideW.collocations.length > 0));
+
+        const rBringText = await window.ToeicAI.gradePronunciationFromPhonemes('Bring (someone) in', 'bring someone in', { inputType: 'text', allowApiLookup: false });
+        const rBringIpa = await window.ToeicAI.gradePronunciationFromPhonemes('Bring (someone) in', '/brɪŋ ˈsʌmwʌn ɪn/', { inputType: 'ipa', allowApiLookup: false });
+        const rBringOmit = await window.ToeicAI.gradePronunciationFromPhonemes('Bring (someone) in', 'bring in', { inputType: 'text', allowApiLookup: false });
+        assert(`Reg 9.1: "Bring (someone) in" spoken WITH "someone" (text=${rBringText.overallScore}, ipa=${rBringIpa.overallScore}) and WITHOUT (=${rBringOmit.overallScore}) all score >= 95 with 0 insertions`,
+          rBringText.overallScore >= 95 && rBringText.errorSummary.insertions === 0 &&
+          rBringIpa.overallScore >= 95 && rBringIpa.errorSummary.insertions === 0 &&
+          rBringOmit.overallScore >= 95 && rBringOmit.errorSummary.insertions === 0);
+
+        const rCandAlt = await window.ToeicAI.gradePronunciationFromPhonemes('Candidate', '/ˈkændɪdeɪt/', { inputType: 'ipa', allowApiLookup: false });
+        const rCandMain = await window.ToeicAI.gradePronunciationFromPhonemes('Candidate', '/ˈkændɪdət/', { inputType: 'ipa', allowApiLookup: false });
+        assert(`Reg 9.2: Candidate alternate IPA /ˈkændɪdeɪt/ (${rCandAlt.overallScore}) and primary /ˈkændɪdət/ (${rCandMain.overallScore}) both score >= 95 with 0 substitutions`,
+          rCandAlt.overallScore >= 95 && rCandAlt.errorSummary.substitutions === 0 &&
+          rCandMain.overallScore >= 95 && rCandMain.errorSummary.substitutions === 0);
+
+        const rSpacedIpa = await window.ToeicAI.gradePronunciationFromPhonemes('abide', '/ə b aɪ d/', { inputType: 'ipa', allowApiLookup: false });
+        assert(`Reg 9.3a: Spaced single-phoneme IPA "/ə b aɪ d/" for "abide" scores >= 95 (got ${rSpacedIpa.overallScore})`,
+          rSpacedIpa.overallScore >= 95 && rSpacedIpa.breakdown.fluencyScore === 15);
+
+        const mockVocab = { '[PAD]': 42, '<s>': 43, '</s>': 44, '[UNK]': 41, '|': 4, 'r': 10, 'ɪ': 11, 's': 12, 'iː': 13, 't': 14 };
+        const mockCtcImporter = async () => ({
+          env: { allowLocalModels: true, useBrowserCache: true, backends: { onnx: { wasm: { numThreads: 4 } } } },
+          AutoFeatureExtractor: {
+            from_pretrained: async () => async audio => ({ input_values: audio })
+          },
+          AutoModelForCTC: {
+            from_pretrained: async (_id, cfg) => async () => {
+              if (cfg && cfg.dtype === 'q8') throw new Error('Unexpected q8 dtype');
+              const T = 7, V = 45;
+              const data = new Float32Array(T * V);
+              const seq = [10, 10, 42, 11, 12, 13, 14];
+              seq.forEach((tokId, t) => { data[t * V + tokId] = 10; });
+              return { logits: { dims: [1, T, V], data } };
+            }
+          }
+        });
+        const stCtcReady = await window.ToeicAI.initPhonemeModel({
+          protocol: 'http:',
+          online: true,
+          importer: mockCtcImporter,
+          vocab: mockVocab
+        });
+        window.ToeicStore.updateSettings({ useBrowserPhonemeModel: true });
+        const ctcOnnxReport = await window.ToeicAI.gradePronunciation('receipt', { transcript: '', audioBlob: wavBlob });
+        window.ToeicStore.updateSettings({ useBrowserPhonemeModel: false });
+        const ctcDisabledReport = await window.ToeicAI.gradePronunciation('receipt', { transcript: 'receipt', audioBlob: wavBlob });
+        window.ToeicStore.updateSettings({ useBrowserPhonemeModel: true });
+        await window.ToeicAI.initPhonemeModel({ protocol: 'file:' });
+        assert(`Reg 9.4 & 9.3b: CTC AutoFeatureExtractor+AutoModelForCTC decodes logits via onnx-phoneme (score=${ctcOnnxReport.overallScore}) and useBrowserPhonemeModel:false forces local-ipa`,
+          stCtcReady.state === 'ready' &&
+          ctcOnnxReport.engine === 'onnx-phoneme' &&
+          ctcOnnxReport.overallScore >= 95 &&
+          ctcDisabledReport.engine === 'local-ipa');
+
+        try {
+          window.ToeicTTS._setProvidersForTest({
+            isOnline: () => true,
+            lookupProvider1: async () => [{ audio: 'https://api.dictionaryapi.dev/media/broken-404.mp3', text: '/rɪˈsiːt/', accent: 'en-US', provider: 'Free Dictionary API' }],
+            lookupProvider2: async () => [{ audio: 'https://upload.wikimedia.org/En-us-receipt.ogg', text: '', accent: 'en-US', provider: 'Wiktionary / Wikimedia Commons' }],
+            playUrl: async url => !String(url).includes('broken-404'),
+            speakTTS: () => true
+          });
+          const stEscalate = await window.ToeicTTS.speak('receipt', { pos: 'n', ipa: '/rɪˈsiːt/' });
+          assert('Reg 9.5a: TTS Provider 1 play() failure escalates to Provider 2 and returns verifiedHuman: true, wiktionary-commons',
+            stEscalate.verifiedHuman === true && stEscalate.source === 'wiktionary-commons' && stEscalate.played === true);
+        } finally {
+          window.ToeicTTS._setProvidersForTest(null);
+        }
+
+        try {
+          window.ToeicTTS._setProvidersForTest(null);
+          window.fetch = async url => {
+            const u = String(url);
+            if (u.includes('api.dictionaryapi.dev')) {
+              return new Response('[]', { status: 404, headers: { 'Content-Type': 'application/json' } });
+            }
+            if (u.includes('en.wiktionary.org/api/rest_v1/page/media-list/discount')) {
+              return new Response(JSON.stringify({
+                items: [{ type: 'audio', section_id: 'English', title: 'File:LL-Q1860 (eng)-Snowwsquire-discount_rate.wav' }]
+              }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            if (u.includes('en.wiktionary.org/api/rest_v1/page/media-list/record')) {
+              return new Response(JSON.stringify({
+                items: [{ type: 'audio', section_id: 'English', title: 'File:En-us-record-verb.ogg' }]
+              }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            if (u.includes('en.wiktionary.org/api/rest_v1/page/media-list/contract')) {
+              return new Response(JSON.stringify({
+                items: [{ type: 'audio', section_id: 'English', title: 'File:En-us-contract-verb2.ogg' }]
+              }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            if (u.includes('commons.wikimedia.org/w/api.php') && u.includes('titles=')) {
+              if (u.includes('record-verb')) {
+                return new Response(JSON.stringify({
+                  query: { pages: { '1': { title: 'File:En-us-record-verb.ogg', imageinfo: [{ url: 'https://upload.wikimedia.org/En-us-record-verb.ogg', mime: 'audio/ogg' }] } } }
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+              }
+              if (u.includes('contract-verb2')) {
+                return new Response(JSON.stringify({
+                  query: { pages: { '2': { title: 'File:En-us-contract-verb2.ogg', imageinfo: [{ url: 'https://upload.wikimedia.org/En-us-contract-verb2.ogg', mime: 'audio/ogg' }] } } }
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+              }
+            }
+            if (u.includes('commons.wikimedia.org/w/api.php') && u.includes('generator=search')) {
+              return new Response(JSON.stringify({
+                query: { pages: { '9': { title: 'File:LL-Q1860 (eng)-Snowwsquire-discount_rate.wav', imageinfo: [{ url: 'https://upload.wikimedia.org/discount_rate.wav', mime: 'audio/wav' }] } } }
+              }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            return new Response('{}', { status: 404 });
+          };
+
+          const discLookup = await window.ToeicTTS.lookupDictionary('discount', { pos: 'n', ipa: '/ˈdɪs.kaʊnt/', forceProvider2: true });
+          const recVLookup = await window.ToeicTTS.lookupDictionary('record', { pos: 'v', ipa: '/rɪˈkɔːrd/', forceProvider2: true });
+          const conVLookup = await window.ToeicTTS.lookupDictionary('contract', { pos: 'v', ipa: '/kənˈtrækt/', forceProvider2: true });
+          const rawCacheV2 = JSON.parse(localStorage.getItem('toeic_dict_audio_cache_v2') || '{}');
+          const cacheStats = window.ToeicStore.getAudioCacheStats();
+
+          assert('Reg 9.5b: Wiktionary/Wikimedia stem filter rejects discount_rate.wav and resolves En-us-record-verb.ogg & En-us-contract-verb2.ogg for pos:v',
+            discLookup === null &&
+            Boolean(recVLookup && recVLookup.verifiedHuman === true && recVLookup.usAudio.includes('En-us-record-verb.ogg')) &&
+            Boolean(conVLookup && conVLookup.verifiedHuman === true && conVLookup.usAudio.includes('En-us-contract-verb2.ogg')));
+
+          assert('Reg 9.5c: toeic_dict_audio_cache_v2 stores verifiedHuman:true and getAudioCacheStats().verifiedHumanCount >= 1',
+            Boolean(rawCacheV2.record && rawCacheV2.record.verifiedHuman === true) &&
+            cacheStats.verifiedHumanCount >= 1);
+        } finally {
+          window.fetch = origFetch;
+        }
+
+        // ============================================================
+        // 12. US & UK IPA (All 2,106 words + Exceptions), Strict US/UK Audio + AI/TTS Label, & Vietnamese Dictionary
+        // ============================================================
+        const validIpaRe = /\/[^/\uE001]+\//;
+        const allDualIpaOk = vocab.every(v =>
+          v.ipaUS && v.ipaUK &&
+          !String(v.ipaUS).includes('\uE001') &&
+          !String(v.ipaUK).includes('\uE001') &&
+          String(v.ipaUS).split(';').every(seg => validIpaRe.test(seg.trim())) &&
+          String(v.ipaUK).split(';').every(seg => validIpaRe.test(seg.trim()))
+        );
+        assert(`R3 US/UK IPA: All ${vocab.length} catalog entries have valid ipaUS and ipaUK`, allDualIpaOk);
+
+        const excChecks = [
+          ['schedule', 'n', '/ˈskedʒ.uːl/', '/ˈʃedʒ.uːl/'],
+          ['advertisement', 'n', '/ˌæd.vɚˈtaɪz.mənt/', '/ədˈvɜː.tɪs.mənt/'],
+          ['clerk', 'n', '/klɜːrk/', '/klɑːk/'],
+          ['leisure', 'n', '/ˈliː.ʒɚ/', '/ˈleʒ.ə/'],
+          ['laboratory', 'n', '/ˈlæb.rə.tɔːr.i/', '/ləˈbɒr.ə.tər.i/'],
+          ['route', 'n', '/ruːt/; /raʊt/', '/ruːt/'],
+          ['inquiry', 'n', '/ˈɪn.kwə.ri/', '/ɪnˈkwaɪə.ri/'],
+          ['brochure', 'n', '/broʊˈʃʊr/', '/ˈbrəʊ.ʃə/'],
+          ['privacy', 'n', '/ˈpraɪ.və.si/', '/ˈprɪv.ə.si/'],
+          ['status', 'n', '/ˈsteɪ.t̬əs/', '/ˈsteɪ.təs/'],
+          ['mobile', 'adj', '/ˈmoʊ.bəl/', '/ˈməʊ.baɪl/'],
+          ['direct', 'adj', '/dəˈrekt/', '/daɪˈrekt/'],
+          ['finance', 'n', '/ˈfaɪ.næns/', '/ˈfaɪ.næns/; /fɪˈnæns/'],
+          ['patent', 'n', '/ˈpæt.ənt/', '/ˈpeɪ.tənt/'],
+          ['process', 'n', '/ˈprɑː.ses/', '/ˈprəʊ.ses/'],
+          ['data', 'n', '/ˈdeɪ.t̬ə/', '/ˈdeɪ.tə/'],
+          ['address', 'n', '/ˈæd.res/', '/əˈdres/'],
+          ['research', 'n', '/ˈriː.sɜːrtʃ/', '/rɪˈsɜːtʃ/'],
+          ['detail', 'n', '/dɪˈteɪl/; /ˈdiː.teɪl/', '/ˈdiː.teɪl/']
+        ];
+        const excAllMatch = excChecks.every(([w, p, expUs, expUk]) => {
+          const pair = window.ToeicIPA.resolvePair(w, p, '', '');
+          return pair.ipaUS === expUs && pair.ipaUK === expUk;
+        });
+        const obligItem = vocab.find(v => v.word === 'Obligate');
+        const partyItem = vocab.find(v => v.word === 'Party');
+        const custItem = vocab.find(v => v.word === 'Customer');
+        const promoItem = vocab.find(v => v.word === 'Promote');
+        assert('R3 US/UK IPA: Dictionary exceptions + phonological rules (non-rhotic /r/, flap, /oʊ/->/əʊ/, LOT /ɑː/->/ɒ/ vs START /ɑː/)',
+          excAllMatch &&
+          Boolean(obligItem && obligItem.ipaUK.includes('ɒ')) &&
+          Boolean(partyItem && partyItem.ipaUK.includes('ɑː') && !partyItem.ipaUK.includes('r')) &&
+          Boolean(custItem && !custItem.ipaUK.includes('ɚ') && !custItem.ipaUK.includes('r')) &&
+          Boolean(promoItem && promoItem.ipaUK.includes('əʊ')));
+
+        const pairsDualOk = confPairs.every(p => p.items.every(it => it.ipaUS && it.ipaUK)) &&
+          paraPairs.every(p => p.termA.ipaUS && p.termA.ipaUK && p.termB.ipaUS && p.termB.ipaUK);
+        assert('R3 US/UK IPA: All Confusable & Paraphrase pairs have both ipaUS and ipaUK', pairsDualOk);
+
+        // Strict US vs UK human audio separation + "Giọng máy AI/TTS" status label
+        try {
+          let p2CalledForUk = false;
+          window.ToeicTTS._setProvidersForTest({
+            isOnline: () => true,
+            lookupProvider1: async () => [{ audio: 'https://api.dictionaryapi.dev/media/schedule-us.mp3', text: '/ˈskedʒ.uːl/', accent: 'en-US', provider: 'Free Dictionary API' }],
+            lookupProvider2: async (_w, acc) => {
+              if (acc === 'en-GB') p2CalledForUk = true;
+              return [{ audio: 'https://upload.wikimedia.org/En-uk-schedule.ogg', text: '', accent: 'en-GB', provider: 'Wiktionary / Wikimedia Commons' }];
+            },
+            playUrl: async () => true,
+            speakTTS: () => true
+          });
+          const stUkHuman = await window.ToeicTTS.speak('schedule', { accent: 'en-GB', pos: 'n', ipa: '/ˈʃedʒ.uːl/' });
+
+          // Missing UK human recording (only US exists) -> must NOT play US audio; play UK TTS with "Giọng máy AI/TTS" label
+          const playedUrls = [];
+          window.ToeicTTS._setProvidersForTest({
+            isOnline: () => true,
+            lookupProvider1: async () => [{ audio: 'https://api.dictionaryapi.dev/media/only-us.mp3', text: '/ˈprɑː.ses/', accent: 'en-US', provider: 'Free Dictionary API' }],
+            lookupProvider2: async () => [],
+            playUrl: async url => { playedUrls.push(url); return true; },
+            speakTTS: () => true
+          });
+          const stUkMissingTts = await window.ToeicTTS.speak('process', { accent: 'en-GB', pos: 'n', ipa: '/ˈprəʊ.ses/' });
+
+          // Multi-word phrase without human recording ("Customs clearance", "Accounts payable")
+          window.ToeicTTS._setProvidersForTest({
+            isOnline: () => true,
+            lookupProvider1: async () => [],
+            lookupProvider2: async () => [],
+            playUrl: async () => false,
+            speakTTS: () => true
+          });
+          const stCustoms = await window.ToeicTTS.speak('Customs clearance', { accent: 'en-US', pos: 'n' });
+          const stAccounts = await window.ToeicTTS.speak('Accounts payable', { accent: 'en-GB', pos: 'n' });
+
+          assert('R1 US/UK Audio: Escalates to Provider 2 for missing UK accent, never cross-plays US for UK, and labels fallback "Giọng máy AI/TTS"',
+            p2CalledForUk === true &&
+            stUkHuman.verifiedHuman === true &&
+            stUkHuman.accent === 'en-GB' &&
+            stUkHuman.audioUrl.includes('En-uk-schedule.ogg') &&
+            playedUrls.length === 0 &&
+            stUkMissingTts.verifiedHuman === false &&
+            stUkMissingTts.source === 'tts-synthesized' &&
+            stUkMissingTts.statusLabel === 'Giọng máy AI/TTS' &&
+            stUkMissingTts.warningReason.includes('Giọng máy AI/TTS') &&
+            stCustoms.verifiedHuman === false &&
+            stCustoms.statusLabel === 'Giọng máy AI/TTS' &&
+            stAccounts.verifiedHuman === false &&
+            stAccounts.statusLabel === 'Giọng máy AI/TTS');
+        } finally {
+          window.ToeicTTS._setProvidersForTest(null);
+        }
+
+        // R2 Vietnamese Meanings in Dictionary (TOEIC catalog -> vi.wiktionary.org -> MyMemory + cache + Save to My Sets)
+        window.ToeicDictionary.clearCache();
+        window.ToeicStore.resetAll();
+        try {
+          // 12a. TOEIC catalog word ("Agreement") -> immediate verified Vietnamese meaning + dual US/UK IPA
+          let viApiCalledForToeic = false;
+          window.ToeicDictionary._setProvidersForTest({
+            isOnline: () => true,
+            fetch: async url => {
+              const u = String(url);
+              if (u.includes('vi.wiktionary.org') || u.includes('mymemory')) {
+                viApiCalledForToeic = true;
+                return new Response('{}', { status: 404 });
+              }
+              if (u.includes('api.dictionaryapi.dev')) {
+                return new Response(JSON.stringify([{
+                  word: 'agreement',
+                  phonetics: [{ text: '/əˈɡriː.mənt/', audio: 'https://api.dictionaryapi.dev/media/agreement-us.mp3' }],
+                  meanings: [{ partOfSpeech: 'noun', definitions: [{ definition: 'Harmony or accordance in opinion or feeling.' }] }]
+                }]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+              }
+              return new Response('{}', { status: 404 });
+            },
+            lookupAudio: async () => ({ usAudio: 'https://api.dictionaryapi.dev/media/agreement-us.mp3', ukAudio: 'https://upload.wikimedia.org/En-uk-agreement.ogg' })
+          });
+          const toeicDictRes = await window.ToeicDictionary.lookup('Agreement', { skipCache: true });
+
+          // 12b. Non-TOEIC word hitting vi.wiktionary.org first + cached in localStorage
+          window.ToeicDictionary._setProvidersForTest({
+            isOnline: () => true,
+            fetch: async url => {
+              const u = String(url);
+              if (u.includes('api.dictionaryapi.dev')) {
+                return new Response(JSON.stringify([{
+                  word: 'ubiquitous',
+                  phonetics: [{ text: '/juːˈbɪk.wɪ.təs/' }],
+                  meanings: [{ partOfSpeech: 'adjective', definitions: [{ definition: 'Present, appearing, or found everywhere.' }] }]
+                }]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+              }
+              if (u.includes('vi.wiktionary.org')) {
+                return new Response(JSON.stringify({
+                  query: {
+                    pages: [{
+                      title: 'ubiquitous',
+                      revisions: [{
+                        slots: {
+                          main: {
+                            content: '== {{-en-}} ==\n=== Tính từ ===\n# Có mặt ở [[khắp nơi]], phổ biến rộng rãi.\n#: Example sentence\n# {{l|vi|tràn lan}}'
+                          }
+                        }
+                      }]
+                    }]
+                  }
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+              }
+              return new Response('{}', { status: 404 });
+            },
+            lookupAudio: async () => null
+          });
+          const viWiktDictRes = await window.ToeicDictionary.lookup('ubiquitous', { skipCache: true });
+          const viWiktCachedRes = await window.ToeicDictionary.lookup('ubiquitous');
+
+          // 12c. Non-TOEIC word missing on vi.wiktionary.org -> auto-fallback to MyMemory + Save to My Sets preserves Vietnamese meaning + US/UK IPA
+          window.ToeicDictionary._setProvidersForTest({
+            isOnline: () => true,
+            fetch: async url => {
+              const u = String(url);
+              if (u.includes('api.dictionaryapi.dev')) {
+                return new Response(JSON.stringify([{
+                  word: 'serendipity',
+                  phonetics: [{ text: '/ˌser.ənˈdɪp.ə.t̬i/' }],
+                  meanings: [{ partOfSpeech: 'noun', definitions: [{ definition: 'The occurrence of events by chance in a happy way.' }] }]
+                }]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+              }
+              if (u.includes('vi.wiktionary.org')) {
+                return new Response(JSON.stringify({ query: { pages: [{ missing: true }] } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+              }
+              if (u.includes('api.mymemory.translated.net')) {
+                return new Response(JSON.stringify({
+                  responseData: { translatedText: 'Sự tình cờ may mắn' }
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+              }
+              return new Response('{}', { status: 404 });
+            },
+            lookupAudio: async () => null
+          });
+          const myMemDictRes = await window.ToeicDictionary.lookup('serendipity', { skipCache: true });
+          const savedViWord = window.ToeicStore.saveDictionaryWord(myMemDictRes);
+
+          assert('R2 Dict Vi: TOEIC word uses verified catalog meaning immediately, non-TOEIC hits vi.wiktionary.org -> MyMemory fallback, caches in localStorage, and saves Vietnamese meaning + US/UK IPA',
+            viApiCalledForToeic === false &&
+            toeicDictRes.viSource === 'toeic-catalog' &&
+            toeicDictRes.viMeaning.includes('thỏa thuận') &&
+            Boolean(toeicDictRes.ipaUS && toeicDictRes.ipaUK) &&
+            viWiktDictRes.viSource === 'vi-wiktionary' &&
+            viWiktDictRes.viMeaning.includes('Có mặt ở khắp nơi') &&
+            viWiktCachedRes.source === 'cache' &&
+            viWiktCachedRes.viMeaning.includes('Có mặt ở khắp nơi') &&
+            myMemDictRes.viSource === 'mymemory' &&
+            myMemDictRes.viMeaning === 'Sự tình cờ may mắn' &&
+            Boolean(myMemDictRes.ipaUS && myMemDictRes.ipaUK) &&
+            savedViWord.wordItem.meaning === 'Sự tình cờ may mắn' &&
+            Boolean(savedViWord.wordItem.ipaUS && savedViWord.wordItem.ipaUK));
+        } finally {
+          window.ToeicDictionary._setProvidersForTest(null);
+        }
+
+        // ============================================================
+        // 13. ONNX Auto-Load on First Mic Press, Concurrent Dedup & Graceful Fallback
+        // ============================================================
+        try {
+          window.ToeicStore.updateSettings({ useBrowserPhonemeModel: true, geminiApiKey: '' });
+
+          // 13.1 First-call gradePronunciation() from 'idle' automatically loads & awaits ONNX
+          let autoLoadCount = 0;
+          const autoMockImporter = async () => {
+            autoLoadCount++;
+            await new Promise(r => setTimeout(r, 25));
+            return {
+              env: { allowLocalModels: true, useBrowserCache: false, backends: { onnx: { wasm: { numThreads: 4 } } } },
+              pipeline: async (_task, _modelId, opts) => {
+                if (opts && typeof opts.progress_callback === 'function') opts.progress_callback({ progress: 100 });
+                return async () => ({ text: 'rɪsiːt' });
+              }
+            };
+          };
+          window.ToeicAI._setPhonemeTestHooks({
+            protocol: 'http:',
+            online: true,
+            importer: autoMockImporter,
+            resetState: true
+          });
+          const idleBeforeFirst = window.ToeicAI.getPhonemeModelStatus().state;
+          const firstCallReport = await window.ToeicAI.gradePronunciation('receipt', { transcript: '', audioBlob: wavBlob });
+          assert(`ONNX Auto-Load: First-call gradePronunciation() from idle triggers & awaits initPhonemeModel() and returns onnx-phoneme (score=${firstCallReport.overallScore})`,
+            idleBeforeFirst === 'idle' &&
+            autoLoadCount === 1 &&
+            window.ToeicAI.getPhonemeModelStatus().state === 'ready' &&
+            firstCallReport.engine === 'onnx-phoneme' &&
+            firstCallReport.overallScore >= 90);
+
+          // 13.2 Concurrent initPhonemeModel() calls share a single in-flight promise (no double load)
+          let concurrentLoadCount = 0;
+          const slowMockImporter = async () => {
+            concurrentLoadCount++;
+            await new Promise(r => setTimeout(r, 35));
+            return {
+              env: { allowLocalModels: true, useBrowserCache: false, backends: { onnx: { wasm: { numThreads: 4 } } } },
+              pipeline: async () => async () => ({ text: 'rɪsiːt' })
+            };
+          };
+          window.ToeicAI._setPhonemeTestHooks({
+            protocol: 'http:',
+            online: true,
+            resetState: true
+          });
+          const pInit1 = window.ToeicAI.initPhonemeModel({ protocol: 'http:', online: true, importer: slowMockImporter });
+          const pInit2 = window.ToeicAI.initPhonemeModel({ protocol: 'http:', online: true, importer: slowMockImporter });
+          const pInit3 = window.ToeicAI.initPhonemeModel();
+          const pEnsure = window.ToeicAI.ensurePhonemeModelReady();
+          const [st1, st2, st3, stEnsure] = await Promise.all([pInit1, pInit2, pInit3, pEnsure]);
+          assert(`ONNX Dedup: Concurrent initPhonemeModel() calls share one in-flight promise (sameRef=${pInit1 === pInit2 && pInit1 === pInit3}, loads=${concurrentLoadCount})`,
+            pInit1 === pInit2 &&
+            pInit1 === pInit3 &&
+            concurrentLoadCount === 1 &&
+            st1.state === 'ready' &&
+            st2.state === 'ready' &&
+            st3.state === 'ready' &&
+            stEnsure.state === 'ready');
+
+          // 13.3 Graceful degradation to local-ipa on file://, offline, CDN error (no re-fetch loop), and useBrowserPhonemeModel: false
+          let spyImportCalls = 0;
+          const spyImporter = async () => {
+            spyImportCalls++;
+            return {
+              env: {},
+              pipeline: async () => async () => ({ text: 'rɪsiːt' })
+            };
+          };
+
+          // file:// protocol
+          window.ToeicAI._setPhonemeTestHooks({ protocol: 'file:', online: true, importer: spyImporter, resetState: true });
+          const repFile = await window.ToeicAI.gradePronunciation('receipt', { transcript: 'receipt', audioBlob: wavBlob });
+          const stAfterFile = window.ToeicAI.getPhonemeModelStatus().state;
+
+          // offline on HTTP
+          window.ToeicAI._setPhonemeTestHooks({ protocol: 'http:', online: false, importer: spyImporter, resetState: true });
+          const repOffline = await window.ToeicAI.gradePronunciation('receipt', { transcript: 'receipt', audioBlob: wavBlob });
+          const stAfterOffline = window.ToeicAI.getPhonemeModelStatus().state;
+
+          // useBrowserPhonemeModel: false on HTTP online
+          window.ToeicAI._setPhonemeTestHooks({ protocol: 'http:', online: true, importer: spyImporter, resetState: true });
+          window.ToeicStore.updateSettings({ useBrowserPhonemeModel: false });
+          const repDisabled = await window.ToeicAI.gradePronunciation('receipt', { transcript: 'receipt', audioBlob: wavBlob });
+          const stAfterDisabled = window.ToeicAI.getPhonemeModelStatus().state;
+          window.ToeicStore.updateSettings({ useBrowserPhonemeModel: true });
+
+          // CDN/importer error does not throw, degrades to local-ipa, and subsequent calls do not re-fetch
+          let failImportCalls = 0;
+          const failingImporter = async () => {
+            failImportCalls++;
+            throw new Error('Synthetic 503 boom');
+          };
+          window.ToeicAI._setPhonemeTestHooks({ protocol: 'http:', online: true, importer: failingImporter, resetState: true });
+          const repErr1 = await window.ToeicAI.gradePronunciation('receipt', { transcript: 'receipt', audioBlob: wavBlob });
+          const callsAfterErr1 = failImportCalls;
+          const repErr2 = await window.ToeicAI.gradePronunciation('receipt', { transcript: 'receipt', audioBlob: wavBlob });
+          const stAfterErr = window.ToeicAI.getPhonemeModelStatus().state;
+
+          assert('ONNX Fallback: file://, offline, useBrowserPhonemeModel:false, and CDN error cleanly route to local-ipa without hanging or re-fetching',
+            repFile.engine === 'local-ipa' && stAfterFile === 'file-blocked' &&
+            repOffline.engine === 'local-ipa' && stAfterOffline === 'offline-fallback' &&
+            repDisabled.engine === 'local-ipa' && stAfterDisabled === 'idle' &&
+            spyImportCalls === 0 &&
+            repErr1.engine === 'local-ipa' &&
+            repErr2.engine === 'local-ipa' &&
+            callsAfterErr1 > 0 &&
+            failImportCalls === callsAfterErr1 &&
+            (stAfterErr === 'error' || stAfterErr === 'offline-fallback'));
+        } finally {
+          window.ToeicStore.updateSettings({ useBrowserPhonemeModel: true });
+          window.ToeicAI._setPhonemeTestHooks({ resetState: true });
+          window.ToeicAI._setPhonemeTestHooks(null);
+        }
+
+        // ============================================================
+        // 14. 10-Point UX/Accuracy Fix Regression Checks
+        // ============================================================
+        // 14.1 estimateWordIPA accuracy on inflected, function & high-frequency words
+        const estReviewed = window.ToeicAI.estimateWordIPA('reviewed');
+        const estReceipt = window.ToeicAI.estimateWordIPA('receipt');
+        const estThe = window.ToeicAI.estimateWordIPA('the');
+        const estResilient = window.ToeicAI.estimateWordIPA('resilient');
+        const estPrices = window.ToeicAI.estimateWordIPA('prices');
+        const estOffer = window.ToeicAI.estimateWordIPA('offer');
+        const estRespective = window.ToeicAI.estimateWordIPA('respective');
+        assert(`10-Fix IPA: estimateWordIPA accurate on reviewed=${estReviewed}, receipt=${estReceipt}, the=${estThe}, resilient=${estResilient}, prices=${estPrices}, offer=${estOffer}, respective=${estRespective}`,
+          estReviewed === '/rɪˈvjuːd/' &&
+          estReceipt === '/rɪˈsiːt/' &&
+          estThe === '/ðə/' &&
+          estResilient === '/rɪˈzɪl.jənt/' &&
+          estPrices === '/ˈpraɪ.sɪz/' &&
+          estOffer === '/ˈɔː.fər/' &&
+          estRespective === '/rɪˈspek.tɪv/');
+
+        // 14.2 Reading generator avoids Vietnamese spoilers & bare quoted Mad-Libs
+        const readingCheck = window.ToeicAI.buildSetReadingLocally(sets[0], sets[0].words.slice(0, 5));
+        const readingJoined = (readingCheck.sentences || []).join(' ');
+        const hasSpoilerVi = readingCheck.glossary.some(w => readingJoined.includes(`(${w.meaning})`));
+        const hasBareMadLib = /Every team member must understand "[^"]+"/.test(readingJoined);
+        assert('10-Fix Reading: buildSetReadingLocally produces natural sentences without inline Vietnamese spoilers or Mad-Libs',
+          Array.isArray(readingCheck.sentences) &&
+          readingCheck.sentences.length >= 3 &&
+          !hasSpoilerVi &&
+          !hasBareMadLib);
+
+        // 14.3 Word Family question hides exact Vietnamese spoiler
+        const famWord14 = vocab.find(v => Array.isArray(v.familyIds) && v.familyIds.length > 0);
+        const famQ14 = famWord14 ? window.ToeicEnrichment.buildFamilyQuestion(famWord14) : null;
+        assert('10-Fix Family: buildFamilyQuestion does not leak exact Vietnamese meaning spoiler in meaningVi',
+          Boolean(famQ14 && famQ14.answer && famQ14.meaningVi && famQ14.meaningVi !== famWord14.meaning && famQ14.meaning === ''));
+
+        // 14.4 Store toggleMastered toggles mastered <-> learning cleanly
+        const togWordId = vocab[0].id;
+        const togOn = window.ToeicStore.toggleMastered(togWordId);
+        const stAfterOn = window.ToeicStore.getState().vocab[togWordId]?.status;
+        const togOff = window.ToeicStore.toggleMastered(togWordId);
+        const stAfterOff = window.ToeicStore.getState().vocab[togWordId]?.status;
+        assert(`10-Fix Store: toggleMastered flips mastered (${togOn}/${stAfterOn}) <-> learning (${togOff}/${stAfterOff})`,
+          togOn === true && stAfterOn === 'mastered' && togOff === false && stAfterOff === 'learning');
+
+        // 14.5 Dictionary spell suggestions, stub filtering & Vietnamese deduplication
+        const spellSugs = window.ToeicDictionary.findSpellSuggestions('agrement', 4);
+        window.ToeicDictionary.clearCache();
+        window.ToeicDictionary._setProvidersForTest({
+          isOnline: () => true,
+          fetch: async url => {
+            const u = String(url);
+            if (u.includes('api.dictionaryapi.dev')) {
+              return new Response(JSON.stringify([{
+                word: 'hubtest',
+                meanings: [
+                  { partOfSpeech: 'noun', definitions: [{ definition: '(This entry is a translation hub.)' }, { definition: 'A real dictionary definition.' }] }
+                ]
+              }]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            if (u.includes('vi.wiktionary.org')) {
+              return new Response(JSON.stringify({
+                query: {
+                  pages: [{
+                    revisions: [{
+                      slots: { main: { content: '== Tiếng Anh ==\n# Kiên cường, mau phục hồi\n# Đàn hồi tốt\n' } }
+                    }]
+                  }]
+                }
+              }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            return new Response('{}', { status: 404 });
+          },
+          lookupAudio: async () => null
+        });
+        const stubRes = await window.ToeicDictionary.lookup('hubtest', { skipCache: true });
+        window.ToeicDictionary._setProvidersForTest(null);
+        const stubDefs = (stubRes.meanings || []).flatMap(m => (m.definitions || []).map(d => d.definition));
+        assert(`10-Fix Dict: findSpellSuggestions("agrement")->${spellSugs[0]?.word}, stub filtered, viMeanings deduplicated`,
+          spellSugs.some(s => String(s?.word || s).toLowerCase() === 'agreement') &&
+          !stubDefs.some(d => /translation hub/i.test(d)) &&
+          stubDefs.includes('A real dictionary definition.') &&
+          stubRes.viMeaning === 'Kiên cường, mau phục hồi' &&
+          Array.isArray(stubRes.viMeanings) && stubRes.viMeanings.length === 2 && stubRes.viMeanings[0] === stubRes.viMeaning);
+
+        // 14.6 Multi-word US sentence IPA does not misclassify /aʊər/ as UK or corrupt /ˈkɑːn.trækts/
+        const sentPair = window.ToeicIPA.resolvePair(
+          'Our team needs to engage carefully in this contracts situation.',
+          '',
+          '/aʊər tiːm niːdz tuː ɪnˈɡeɪdʒ ˈker.fəl.iː ɪn ðɪs ˈkɑːn.trækts ˌsɪtʃuˈeɪʃən/',
+          ''
+        );
+        assert(`10-Fix Sentence IPA: no /aʊrr/ or /ˈkɑːrn.trækts/ corruption (us=${sentPair.ipaUS})`,
+          !sentPair.ipaUS.includes('aʊrr') &&
+          !sentPair.ipaUS.includes('kɑːrn') &&
+          window.ToeicIPA.isLikelyUkIpa('/aʊər/') === false);
+
+        // 14.7 Superseded TTS speak() returns cancelled: true with empty warningReason
+        try {
+          window.ToeicTTS._setProvidersForTest({
+            isOnline: () => true,
+            lookupProvider1: async () => {
+              await new Promise(r => setTimeout(r, 40));
+              return [{ audio: 'https://example.test/a.mp3', text: '/əˈbaɪd/', accent: 'en-US', provider: 'Free Dictionary API' }];
+            },
+            lookupProvider2: async () => [],
+            playUrl: async () => true,
+            speakTTS: () => true
+          });
+          const pSpeak1 = window.ToeicTTS.speak('abide', { accent: 'en-US' });
+          const pSpeak2 = window.ToeicTTS.speak('receipt', { accent: 'en-US' });
+          const [stCancel1, stWin2] = await Promise.all([pSpeak1, pSpeak2]);
+          assert(`10-Fix TTS: superseded speak returns cancelled=${stCancel1.cancelled}, warningReason="${stCancel1.warningReason}", winner played=${stWin2.played}`,
+            stCancel1.cancelled === true && stCancel1.warningReason === '' && stWin2.played === true);
+        } finally {
+          window.ToeicTTS._setProvidersForTest(null);
+        }
+
+        // ============================================================
+        // 15. Audit Regression Checks (SRS, Family, Grammar, IPA, Dict, Store, Silent Mic)
+        // ============================================================
+        // 15a. toggleFavorite on unstudied word does NOT increase dueCount
+        window.ToeicStore.resetAll();
+        const dueBeforeFav = window.ToeicStore.getStats().dueCount;
+        window.ToeicStore.toggleFavorite(vocab[0].id);
+        const dueAfterFav = window.ToeicStore.getStats().dueCount;
+        window.ToeicStore.toggleFavorite(vocab[0].id);
+        const dueAfterUnfav = window.ToeicStore.getStats().dueCount;
+        assert(`15a Audit SRS: toggleFavorite on unstudied word keeps dueCount unchanged (${dueBeforeFav} -> ${dueAfterFav} -> ${dueAfterUnfav})`,
+          dueBeforeFav === 0 && dueAfterFav === 0 && dueAfterUnfav === 0);
+
+        // 15b. buildFamilyQuestion never emits unrelated same-POS distractors or duplicate options
+        const detWord = vocab.find(v => v.word === 'Determine' && Array.isArray(v.familyIds) && v.familyIds.length > 0)
+          || vocab.find(v => v.word === 'Assess' && Array.isArray(v.familyIds) && v.familyIds.length > 0)
+          || vocab.find(v => Array.isArray(v.familyIds) && v.familyIds.length > 0);
+        const detFamQ = detWord ? window.ToeicEnrichment.buildFamilyQuestion(detWord, id => vocab.find(w => w.id === id)) : null;
+        const detTargetPos = String(detWord?.pos || '').split(/[,;/|]+/)[0].trim().toLowerCase().replace(/^phr v$|^v phr$/, 'v');
+        const detFamIds = new Set(detWord?.familyIds || []);
+        const detUniqueOpts = detFamQ ? new Set(detFamQ.options.map(o => o.trim().toLowerCase())).size === detFamQ.options.length : false;
+        const badSamePosDistractor = detFamQ ? detFamQ.options.some(opt => {
+          if (opt === detFamQ.answer) return false;
+          const match = vocab.find(w => w.word === opt);
+          if (!match || detFamIds.has(match.id)) return false;
+          const mPos = String(match.pos || '').split(/[,;/|]+/)[0].trim().toLowerCase().replace(/^phr v$|^v phr$/, 'v');
+          return mPos === detTargetPos;
+        }) : true;
+        assert(`15b Audit Family: buildFamilyQuestion(${detWord?.word}) has unique options and no unrelated same-POS distractors`,
+          Boolean(detFamQ && detFamQ.options.length >= 2 && detUniqueOpts && !badSamePosDistractor));
+
+        // 15c. evaluateSentenceLocally tight scoring for garbage & missing-target sentences
+        const targetWord15 = vocab.find(v => v.word === 'Cancellation') || vocab[0];
+        const shortEval = window.ToeicAI.evaluateSentenceLocally('Hi.', targetWord15);
+        const missingTargetEval = window.ToeicAI.evaluateSentenceLocally('The manager signed the paper yesterday afternoon.', targetWord15);
+        assert(`15c Audit Grammar: short="Hi." (${shortEval.score}, ${shortEval.cefr}) <=25 A1; missing-target (${missingTargetEval.score}) <=45`,
+          shortEval.score <= 25 && shortEval.cefr === 'A1' && missingTargetEval.score <= 45);
+
+        // 15d. ukIpaToUs does not corrupt auditor/author/shortfall into /ɔːr/
+        const audUs = window.ToeicIPA.ukIpaToUs('/ˈɔː.dɪ.tə/', 'auditor');
+        const authUs = window.ToeicIPA.ukIpaToUs('/ˈɔː.θə/', 'author');
+        const sfUs = window.ToeicIPA.ukIpaToUs('/ˈʃɔːt.fɔːl/', 'shortfall');
+        assert(`15d Audit IPA: auditor=${audUs}, author=${authUs}, shortfall=${sfUs} preserve non-rhotic /ɔː/`,
+          !audUs.includes('ˈɔːr') && !authUs.includes('ˈɔːr') && !sfUs.includes('fɔːrl'));
+
+        // 15e. searchLocal ranks Agreement first for "hợp đồng" and finds local hits for "contract"
+        const viSearch = window.ToeicDictionary.searchLocal('hợp đồng', 10);
+        const contractSearch = window.ToeicDictionary.searchLocal('contract', 10);
+        assert(`15e Audit Dict: searchLocal("hợp đồng")[0]=${viSearch[0]?.word}, searchLocal("contract").length=${contractSearch.length}, isVietnameseQuery=true`,
+          Boolean(viSearch.length && viSearch[0].word === 'Agreement') &&
+          contractSearch.length > 0 &&
+          window.ToeicDictionary.isVietnameseQuery('hợp đồng') === true &&
+          window.ToeicDictionary.isVietnameseQuery('contract') === false);
+
+        // 15f. importJson sanitizes malformed customSets & importSharedSetPayload preserves '|' in meanings
+        const importedSanitized = window.ToeicStore.importJson(JSON.stringify({
+          vocab: {},
+          customSets: [null, 'bad', { id: 'ok-1', title: 'Good', words: [null, { id: 'w1', word: 'Valid', meaning: 'Hợp lệ' }] }]
+        }));
+        const afterMalformed = window.ToeicStore.getAllSets().filter(s => s.isCustom);
+        const pipeEncoded = window.ToeicStore.encodeCustomSetShare({
+          title: 'PipeTest',
+          words: [{ word: 'Stipulate', pos: 'v', ipa: '/ˈstɪp.jə.leɪt/', meaning: 'Quy định | Đề ra điều khoản' }]
+        });
+        const importedPipeSet = window.ToeicStore.importSharedSetPayload(pipeEncoded);
+        assert(`15f Audit Store: malformed customSets sanitized (${afterMalformed.length} valid) & share preserves '|' (${importedPipeSet.words[0]?.meaning})`,
+          Boolean(importedSanitized) &&
+          afterMalformed.length === 1 &&
+          afterMalformed[0].words.length === 1 &&
+          importedPipeSet.words[0]?.meaning === 'Quy định | Đề ra điều khoản');
+
+        // 15g. silent gradePronunciationLocal with no-speech returns ungraded: true
+        const silentGrade = await window.ToeicAI.gradePronunciationLocal('Agreement', {
+          transcript: '',
+          speechRecError: 'no-speech',
+          acousticStats: { activeSpeechMs: 0, durationMs: 1200, peakRms: 0.001 }
+        });
+        assert(`15g Audit Silent Mic: gradePronunciationLocal(no-speech) returns ungraded=${silentGrade?.ungraded}`,
+          Boolean(silentGrade && silentGrade.ungraded === true));
+
+        // ============================================================
+        // 16. Gemini Audit Regression Suite (Sync Tombstones, Streak, PreserveMastered, Grammar, Timeout)
+        // ============================================================
+        // 16a. ToeicSync.mergeStates respects resetAt & deletion tombstones (never resurrects deleted/reset data)
+        const tBase = 1700000000000;
+        const mergedTomb = window.ToeicSync.mergeStates(
+          {
+            updatedAt: tBase + 5000,
+            vocab: {},
+            trouble: {},
+            customSets: [{ id: 'saved-dict-words', title: 'Saved', isCustom: true, isSavedDict: true, count: 0, words: [] }],
+            deletedCustomSetIds: { 'custom-del-1': tBase + 4000 },
+            deletedSavedDictWords: { 'dict_obsolete': tBase + 4000 },
+            troubleResolvedAt: { 'w_grad': tBase + 4000 },
+            settings: { geminiApiKey: 'local-secret-k' }
+          },
+          {
+            updatedAt: tBase + 2000,
+            vocab: { 'w1': { status: 'mastered', reps: 3, updatedAt: tBase + 1000 } },
+            trouble: { 'w_grad': { score: 3, lastAt: tBase + 1000 } },
+            customSets: [
+              { id: 'custom-del-1', title: 'Old Deleted Set', isCustom: true, createdAt: tBase + 1000, words: [{ id: 'cw1', word: 'Temp', meaning: 'Tạm' }] },
+              { id: 'saved-dict-words', title: 'Saved', isCustom: true, isSavedDict: true, count: 1, words: [{ id: 'dict_obsolete', word: 'Obsolete', meaning: 'Lỗi thời', savedAt: tBase + 1000 }] }
+            ],
+            settings: { geminiApiKey: 'remote-should-ignore' }
+          }
+        );
+        const mergedSavedSet = (mergedTomb.customSets || []).find(s => s.id === 'saved-dict-words');
+        const mergedAfterReset = window.ToeicSync.mergeStates(
+          { resetAt: tBase + 9000, updatedAt: tBase + 9000, xp: 0, vocab: {}, settings: { geminiApiKey: 'keep-me' } },
+          { updatedAt: tBase + 5000, xp: 500, vocab: { 'w_old': { status: 'mastered', reps: 4 } }, settings: {} }
+        );
+        assert('16a Sync Tombstones: mergeStates never resurrects deleted customSet, unsaved dict word, graduated trouble word, or pre-reset state',
+          Boolean(window.ToeicSync && typeof window.ToeicSync.mergeStates === 'function') &&
+          !(mergedTomb.customSets || []).some(s => s.id === 'custom-del-1') &&
+          Boolean(mergedSavedSet && mergedSavedSet.words.length === 0 && mergedSavedSet.count === 0) &&
+          !mergedTomb.trouble['w_grad'] &&
+          mergedTomb.settings.geminiApiKey === 'local-secret-k' &&
+          mergedAfterReset.xp === 0 &&
+          Object.keys(mergedAfterReset.vocab || {}).length === 0 &&
+          mergedAfterReset.settings.geminiApiKey === 'keep-me');
+
+        // 16b. getStats().streak returns 0 when lastStudyDate is older than 1 day
+        window.ToeicStore.importJson(JSON.stringify({
+          vocab: {},
+          streak: 9,
+          lastStudyDate: '2020-01-01'
+        }));
+        const staleStats = window.ToeicStore.getStats();
+        assert(`16b Stale Streak: getStats().streak returns 0 for old lastStudyDate (got ${staleStats.streak})`,
+          staleStats.streak === 0);
+
+        // 16c. reviewVocab(id, 'hard', { preserveMastered: true }) keeps status === 'mastered' & importJson keeps geminiApiKey
+        window.ToeicStore.updateSettings({ geminiApiKey: 'my-local-gemini-key' });
+        window.ToeicStore.importJson(JSON.stringify({ vocab: {}, settings: { theme: 'dark' } }));
+        const keptKeyAfterImport = window.ToeicStore.getState().settings.geminiApiKey;
+        const pmWordId = vocab[0].id;
+        window.ToeicStore.toggleMastered(pmWordId);
+        const pmAfterHard = window.ToeicStore.reviewVocab(pmWordId, 'hard', { skipTrouble: true, preserveMastered: true });
+        assert('16c PreserveMastered & Import Key: hard review preserves mastered status & importJson preserves local geminiApiKey',
+          pmAfterHard.status === 'mastered' &&
+          window.ToeicStore.getState().vocab[pmWordId]?.status === 'mastered' &&
+          keptKeyAfterImport === 'my-local-gemini-key');
+
+        // 16d. evaluateSentenceLocally has zero false positives on valid English sentences & still catches broken grammar
+        const validGrammarCases = [
+          { text: 'We will succeed.', word: 'succeed' },
+          { text: 'You may proceed.', word: 'proceed' },
+          { text: 'Costs may exceed the budget.', word: 'exceed' },
+          { text: 'He wants to go and sign the contract.', word: 'contract' },
+          { text: 'Did he go to the meeting?', word: 'meeting' },
+          { text: 'We are in agreement.', word: 'agreement' }
+        ];
+        const allValidPassed = validGrammarCases.every(tc => {
+          const ev = window.ToeicAI.evaluateSentenceLocally(tc.text, { word: tc.word, pos: 'v', example: tc.text });
+          return ev.errors.length === 0 && ev.corrected === tc.text;
+        });
+        const brokenCheck = window.ToeicAI.evaluateSentenceLocally(
+          'she go to office and sign a cancellation',
+          { word: 'cancellation', pos: 'n', example: 'The cancellation was confirmed.' }
+        );
+        assert('16d Local Grammar Rules: no false positives on 6 valid sentences & still catches broken grammar',
+          allValidPassed &&
+          brokenCheck.isCorrect === false &&
+          brokenCheck.corrected === 'She goes to the office and signs a cancellation.');
+
+        // 16e. fetchJsonWithTimeout respects custom timeoutMs & getWordExamplesWithVi strips parentheticals
+        let queriedExampleUrl = '';
+        window.ToeicDictionary._setProvidersForTest({
+          isOnline: true,
+          fetch: (url, init) => {
+            if (String(url).includes('slow-timeout-test')) {
+              return new Promise((resolve, reject) => {
+                const t = setTimeout(() => resolve({ ok: true, status: 200, json: async () => ({ ok: true }) }), 1500);
+                if (init && init.signal) {
+                  init.signal.addEventListener('abort', () => {
+                    clearTimeout(t);
+                    reject(new Error('Aborted'));
+                  });
+                }
+              });
+            }
+            if (String(url).includes('api.dictionaryapi.dev')) {
+              queriedExampleUrl = String(url);
+              return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: async () => ([{ meanings: [{ definitions: [{ example: 'They decided to bring in an outside consultant.' }] }] }])
+              });
+            }
+            return Promise.resolve({ ok: true, status: 200, json: async () => ({ responseData: { translatedText: 'Họ quyết định mời chuyên gia bên ngoài.' } }) });
+          }
+        });
+        const tStart = Date.now();
+        const timeoutRes = await window.ToeicDictionary.fetchJsonWithTimeout('https://example.test/slow-timeout-test', 90);
+        const elapsedMs = Date.now() - tStart;
+        const parenExamples = await window.ToeicDictionary.getWordExamplesWithVi('Bring (someone) in', 'Please bring in the report.');
+        window.ToeicDictionary._setProvidersForTest(null);
+        assert(`16e Dict Timeout & Parentheticals: aborted in ${elapsedMs}ms (ok=${timeoutRes.ok}, netErr=${timeoutRes.networkError}) & stripped url="${queriedExampleUrl}"`,
+          timeoutRes.ok === false &&
+          timeoutRes.networkError === true &&
+          elapsedMs < 800 &&
+          queriedExampleUrl.endsWith('/bring%20in') &&
+          Array.isArray(parenExamples) && parenExamples.length === 2);
+      } finally {
+        Storage.prototype.setItem = origSetItem;
+        window.fetch = origFetch;
+        window.ToeicTTS._setProvidersForTest(null);
+        if (window.ToeicDictionary && window.ToeicDictionary._setProvidersForTest) {
+          window.ToeicDictionary._setProvidersForTest(null);
+        }
+        if (window.ToeicAI && window.ToeicAI._setPhonemeTestHooks) {
+          window.ToeicAI._setPhonemeTestHooks({ resetState: true });
+          window.ToeicAI._setPhonemeTestHooks(null);
+        }
+        delete window.__toeicXssTriggered;
+
+        // Restore localStorage keys cleanly
+        if (vocabStateBackup === null) localStorage.removeItem('toeic_vocab_v1');
+        else localStorage.setItem('toeic_vocab_v1', vocabStateBackup);
+
+        if (legacyStateBackup === null) localStorage.removeItem(LEGACY_STORAGE_KEY);
+        else localStorage.setItem(LEGACY_STORAGE_KEY, legacyStateBackup);
+
+        if (fullDictCacheBackup === null) localStorage.removeItem('toeic_full_dict_cache_v1');
+        else localStorage.setItem('toeic_full_dict_cache_v1', fullDictCacheBackup);
+
+        if (audioCacheBackup === null) localStorage.removeItem('toeic_dict_audio_cache_v2');
+        else localStorage.setItem('toeic_dict_audio_cache_v2', audioCacheBackup);
+
+        window.ToeicStore = origStoreRef;
+        window.ToeicStore.importJson(storeExportBackup);
+        if (vocabStateBackup === null) localStorage.removeItem('toeic_vocab_v1');
+
+        window.ToeicDictionary = origDictRef;
+        await reloadScript('../js/dictionary.js');
+      }
+
+      const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      document.getElementById('results').innerHTML = `
+        <p class="${failed === 0 ? 'pass' : 'fail'}">Kết quả: ${passed} đạt, ${failed} lỗi (Tổng từ PDF: ${vocab.length} từ / ${sets.length} chủ đề)</p>
+        <pre>${escHtml(log.join('\n'))}</pre>
+      `;
+    })();
+  </script>
+</body>
+</html>

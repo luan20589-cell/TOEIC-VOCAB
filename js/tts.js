@@ -1219,12 +1219,22 @@ window.ToeicTTS = (function () {
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      let startTimeout = null;
+      const PLAY_START_TIMEOUT_MS = 5000;
       try {
         const audio = new Audio(url);
         audio.playbackRate = Math.max(0.5, Math.min(1.5, Number(rate) || 1.0));
         activeAudioEl = audio;
 
+        const clearStartTimer = () => {
+          if (startTimeout) {
+            clearTimeout(startTimeout);
+            startTimeout = null;
+          }
+        };
+
         const cleanup = () => {
+          clearStartTimer();
           if (activeAudioEl === audio) activeAudioEl = null;
           cancelActiveAudio = null;
           audio.onplay = null;
@@ -1239,7 +1249,16 @@ window.ToeicTTS = (function () {
           resolve(false);
         };
 
+        startTimeout = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try { audio.pause(); audio.src = ''; } catch (_) {}
+          cleanup();
+          reject(new Error('Audio load timeout'));
+        }, PLAY_START_TIMEOUT_MS);
+
         audio.onplay = () => {
+          clearStartTimer();
           lastAudioSource = 'dictionary';
           if (callbacks.onStart) callbacks.onStart('dictionary');
           if (callbacks.onPlayStatus) callbacks.onPlayStatus();

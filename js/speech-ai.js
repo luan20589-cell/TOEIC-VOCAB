@@ -91,13 +91,13 @@ window.ToeicAI = (function () {
     // High-frequency TOEIC & dictionary words for accurate offline/fallback IPA
     'resilient': '/rɪˈzɪl.jənt/', 'respective': '/rɪˈspek.tɪv/', 'respectively': '/rɪˈspek.tɪv.li/',
     'offer': '/ˈɔː.fər/', 'prefer': '/prɪˈfɜːr/', 'refer': '/rɪˈfɜːr/', 'differ': '/ˈdɪf.ər/',
-    'price': '/praɪs/', 'prices': '/ˈpraɪ.sɪz/', 'review': '/rɪˈvjuː/', 'reviewed': '/rɪˈvjuːd/',
-    'receipt': '/rɪˈsiːt/', 'compliance': '/kəmˈplaɪ.əns/', 'officer': '/ˈɔː.fɪ.sər/',
+    'prices': '/ˈpraɪ.sɪz/', 'review': '/rɪˈvjuː/', 'reviewed': '/rɪˈvjuːd/',
+    'compliance': '/kəmˈplaɪ.əns/', 'officer': '/ˈɔː.fɪ.sər/',
     'ubiquitous': '/juːˈbɪk.wɪ.təs/', 'mitigate': '/ˈmɪt.ɪ.ɡeɪt/', 'stipulate': '/ˈstɪp.jə.leɪt/',
     'expedite': '/ˈek.spə.daɪt/', 'discrepancy': '/dɪˈskrep.ən.si/', 'itinerary': '/aɪˈtɪn.ə.rer.i/',
     'beforehand': '/bɪˈfɔːr.hænd/', 'revised': '/rɪˈvaɪzd/', 'revise': '/rɪˈvaɪz/',
-    'thursday': '/ˈθɜːrz.deɪ/', 'afternoon': '/ˌæf.tərˈnuːn/', 'conference': '/ˈkɑːn.fər.əns/',
-    'reschedule': '/ˌriːˈskedʒ.uːl/', 'schedule': '/ˈskedʒ.uːl/', 'agreeable': '/əˈɡriː.ə.bəl/',
+    'afternoon': '/ˌæf.tərˈnuːn/',
+    'reschedule': '/ˌriːˈskedʒ.uːl/', 'agreeable': '/əˈɡriː.ə.bəl/',
     'apply': '/əˈplaɪ/', 'reply': '/rɪˈplaɪ/', 'supply': '/səˈplaɪ/', 'comply': '/kəmˈplaɪ/',
     'complain': '/kəmˈpleɪn/', 'vacate': '/ˈveɪ.keɪt/', 'hesitate': '/ˈhez.ɪ.teɪt/',
     'decorate': '/ˈdek.ə.reɪt/', 'deduct': '/dɪˈdʌkt/', 'instruct': '/ɪnˈstrʌkt/',
@@ -124,7 +124,7 @@ window.ToeicAI = (function () {
     'advice': '/ədˈvaɪs/', 'advise': '/ədˈvaɪz/', 'ensure': '/ɪnˈʃʊr/', 'insure': '/ɪnˈʃʊr/', 'assure': '/əˈʃʊr/',
     'stationary': '/ˈsteɪ.ʃə.ner.i/', 'stationery': '/ˈsteɪ.ʃə.ner.i/', 'principal': '/ˈprɪn.sə.pəl/', 'principle': '/ˈprɪn.sə.pəl/',
     'compliment': '/ˈkɑːm.plə.mənt/', 'complement': '/ˈkɑːm.plə.ment/', 'personnel': '/ˌpɜːr.səˈnel/', 'personal': '/ˈpɜːr.sə.nəl/',
-    'economic': '/ˌiː.kəˈnɑː.mɪk/', 'economical': '/ˌiː.kəˈnɑː.mɪ.kəl/', 'beside': '/bɪˈsaɪd/', 'besides': '/bɪˈsaɪdz/',
+    'economic': '/ˌiː.kəˈnɑː.mɪk/', 'economical': '/ˌiː.kəˈnɑː.mɪ.kəl/', 'besides': '/bɪˈsaɪdz/',
     'farther': '/ˈfɑːr.ðər/', 'further': '/ˈfɜːr.ðər/', 'respectful': '/rɪˈspekt.fəl/', 'respectable': '/rɪˈspek.tə.bəl/',
     'considerate': '/kənˈsɪd.ər.ət/', 'considerable': '/kənˈsɪd.ər.ə.bəl/', 'sensible': '/ˈsen.sə.bəl/', 'sensitive': '/ˈsen.sə.tɪv/',
     'continual': '/kənˈtɪn.ju.əl/', 'continuous': '/kənˈtɪn.ju.əs/', 'historic': '/hɪˈstɔːr.ɪk/', 'historical': '/hɪˈstɔːr.ɪ.kəl/',
@@ -1365,6 +1365,27 @@ window.ToeicAI = (function () {
     }
   }
 
+  function releaseMicIfSecure() {
+    if (isSecureForPersistentMic()) {
+      releaseMic();
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', () => {
+      stopRecording();
+      releaseMicIfSecure();
+    });
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        stopRecording();
+        releaseMicIfSecure();
+      }
+    });
+  }
+
   function finalizeAcousticStats() {
     const durationMs = meterStartTime ? Math.max(0, Math.round(performance.now() - meterStartTime)) : 0;
     const samples = meterSamples;
@@ -1413,12 +1434,37 @@ window.ToeicAI = (function () {
     return Math.round(active[active.length - 1].t - active[0].t + 40);
   }
 
-  let lastAudioUrl = null;
-  function revokeLastAudioUrl() {
-    if (lastAudioUrl) {
-      try { URL.revokeObjectURL(lastAudioUrl); } catch (_) {}
-      lastAudioUrl = null;
+  const audioUrlsBySurface = new Map();
+  function revokeAudioUrl(surfaceOrUrl) {
+    if (!surfaceOrUrl) {
+      audioUrlsBySurface.forEach(url => {
+        try { URL.revokeObjectURL(url); } catch (_) {}
+      });
+      audioUrlsBySurface.clear();
+      return;
     }
+    if (audioUrlsBySurface.has(surfaceOrUrl)) {
+      const oldUrl = audioUrlsBySurface.get(surfaceOrUrl);
+      if (oldUrl) {
+        try { URL.revokeObjectURL(oldUrl); } catch (_) {}
+      }
+      audioUrlsBySurface.delete(surfaceOrUrl);
+      return;
+    }
+    if (typeof surfaceOrUrl === 'string' && surfaceOrUrl.startsWith('blob:')) {
+      try { URL.revokeObjectURL(surfaceOrUrl); } catch (_) {}
+      for (const [k, v] of audioUrlsBySurface.entries()) {
+        if (v === surfaceOrUrl) audioUrlsBySurface.delete(k);
+      }
+    }
+  }
+
+  function registerSurfaceAudioUrl(surfaceKey, blob) {
+    revokeAudioUrl(surfaceKey);
+    if (!blob) return null;
+    const url = URL.createObjectURL(blob);
+    audioUrlsBySurface.set(surfaceKey, url);
+    return url;
   }
 
   function stopLevelMeter() {
@@ -1507,13 +1553,17 @@ window.ToeicAI = (function () {
       let offlineStopTimer = null;
       let cancelled = false;
       let mediaReady = false;
-      revokeLastAudioUrl();
+      const surfaceKey = String(opts.surface || 'default');
+      revokeAudioUrl(surfaceKey);
 
       const startMedia = async () => {
         if (typeof MediaRecorder === 'undefined') return;
         try {
           const stream = await ensureMicStream();
-          if (!stream || cancelled) return;
+          if (!stream || cancelled) {
+            if (cancelled) releaseMicIfSecure();
+            return;
+          }
           startLevelMeter(stream, opts.onLevel);
           const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
             ? 'audio/webm;codecs=opus'
@@ -1534,25 +1584,25 @@ window.ToeicAI = (function () {
         activeStopHandler = null;
         const acousticStats = stopLevelMeter();
         const finalize = (blob, blobUrl) => {
+          releaseMicIfSecure();
           resolve(Object.assign({}, payload, { audioBlob: blob, audioUrl: blobUrl, acousticStats }));
         };
 
         if (mediaRecorder && mediaRecorder.state !== 'inactive') {
           mediaRecorder.onstop = () => {
             const blob = audioChunks.length ? new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' }) : null;
-            const url = blob ? URL.createObjectURL(blob) : null;
-            lastAudioUrl = url;
+            const url = registerSurfaceAudioUrl(surfaceKey, blob);
             finalize(blob, url);
           };
           try { mediaRecorder.stop(); } catch (_) {
             const fallbackBlob = audioChunks.length ? new Blob(audioChunks, { type: 'audio/webm' }) : null;
-            lastAudioUrl = fallbackBlob ? URL.createObjectURL(fallbackBlob) : null;
-            finalize(fallbackBlob, lastAudioUrl);
+            const url = registerSurfaceAudioUrl(surfaceKey, fallbackBlob);
+            finalize(fallbackBlob, url);
           }
         } else if (audioChunks.length) {
           const fallbackBlob = new Blob(audioChunks, { type: 'audio/webm' });
-          lastAudioUrl = URL.createObjectURL(fallbackBlob);
-          finalize(fallbackBlob, lastAudioUrl);
+          const url = registerSurfaceAudioUrl(surfaceKey, fallbackBlob);
+          finalize(fallbackBlob, url);
         } else {
           finalize(null, null);
         }
@@ -1567,6 +1617,7 @@ window.ToeicAI = (function () {
           activeRecognition = null;
           activeStopHandler = null;
           stopLevelMeter();
+          releaseMicIfSecure();
           const cancelErr = new Error('Đã dừng trước khi bắt đầu thu âm.');
           cancelErr.cancelled = true;
           reject(cancelErr);
@@ -1622,6 +1673,7 @@ window.ToeicAI = (function () {
             activeStopHandler = null;
             stopLevelMeter();
             if (mediaRecorder && mediaRecorder.state !== 'inactive') { try { mediaRecorder.stop(); } catch (_) {} }
+            releaseMicIfSecure();
             reject(new Error('Trình duyệt chưa cấp quyền Micro. Hãy chạy qua Start-TOEIC-Web.bat (localhost) hoặc HTTPS để trình duyệt nhớ quyền vĩnh viễn.'));
             return;
           }
@@ -1669,6 +1721,7 @@ window.ToeicAI = (function () {
           activeStopHandler = null;
           stopLevelMeter();
           if (mediaRecorder && mediaRecorder.state !== 'inactive') { try { mediaRecorder.stop(); } catch (_) {} }
+          releaseMicIfSecure();
           const msg = errCode === 'no-speech'
             ? 'Không nghe thấy giọng nói. Hãy nhấn lại và nói rõ vào micro.'
             : errCode === 'network'
@@ -1700,6 +1753,7 @@ window.ToeicAI = (function () {
             activeStopHandler = null;
             stopLevelMeter();
             if (mediaRecorder && mediaRecorder.state !== 'inactive') { try { mediaRecorder.stop(); } catch (_) {} }
+            releaseMicIfSecure();
             reject(new Error('Không thu được giọng nói. Hãy thử lại gần micro hơn.'));
           }
         };
@@ -1710,6 +1764,7 @@ window.ToeicAI = (function () {
           // Aborted while awaiting the mic: tear down anything half-created and never start recognition
           if (mediaRecorder && mediaRecorder.state !== 'inactive') { try { mediaRecorder.stop(); } catch (_) {} }
           stopLevelMeter();
+          releaseMicIfSecure();
           return;
         }
         mediaReady = true;
@@ -1717,6 +1772,7 @@ window.ToeicAI = (function () {
           if (!mediaRecorder) {
             activeStopHandler = null;
             stopLevelMeter();
+            releaseMicIfSecure();
             reject(new Error('Trình duyệt không hỗ trợ SpeechRecognition hoặc MediaRecorder.'));
             return;
           }
@@ -1741,6 +1797,7 @@ window.ToeicAI = (function () {
             activeRecognition = null;
             activeStopHandler = null;
             stopLevelMeter();
+            releaseMicIfSecure();
             reject(err);
           }
         }
@@ -2440,6 +2497,15 @@ window.ToeicAI = (function () {
     return report;
   }
 
+  function parseGeminiJson(rawText) {
+    const cleaned = String(rawText || '')
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    return JSON.parse(cleaned);
+  }
+
   // Priority Grader: 1) BYOK Gemini Audio (online) -> 2) Browser ONNX Phoneme Model (offline-capable) -> 3) Local IPA
   async function gradePronunciation(targetText, recResult, resolvedTargetWords) {
     const rec = recResult || {};
@@ -2484,7 +2550,7 @@ Return ONLY valid JSON with this exact schema:
 }`;
 
         const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -2502,9 +2568,13 @@ Return ONLY valid JSON with this exact schema:
         if (!res.ok) throw new Error(`Gemini ${res.status}`);
         const data = await res.json();
         const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        const parsed = JSON.parse(raw);
+        const parsed = parseGeminiJson(raw);
         if (parsed && typeof parsed.overallScore === 'number' && Array.isArray(parsed.words)) {
+          const safeBreakdown = (parsed.breakdown && typeof parsed.breakdown === 'object' && !Array.isArray(parsed.breakdown))
+            ? Object.assign({}, baseLocal.breakdown, parsed.breakdown)
+            : baseLocal.breakdown;
           return Object.assign({}, baseLocal, parsed, {
+            breakdown: safeBreakdown,
             engine: 'gemini-audio',
             engineBadge: 'Gemini Audio AI (Nghe trực tiếp file ghi âm)',
             spokenText: rec.transcript || '',
@@ -2633,7 +2703,7 @@ Return ONLY valid JSON with this exact schema:
       return `${subj} ${map[v.toLowerCase()] || v}`;
     }, (m, f) => `Hòa hợp với chủ ngữ "I" ("${m}" → "${f}").`);
 
-    // 3rd-person singular subject + common bare verb
+    // 3rd-person singular subject + common bare verb (skip questions/modals/infinitives/causatives like "Did he go?", "Let it go")
     const thirdMap = {
       go: 'goes', have: 'has', do: 'does', "don't": "doesn't", 'do not': 'does not',
       make: 'makes', take: 'takes', need: 'needs', want: 'wants', work: 'works',
@@ -2643,21 +2713,36 @@ Return ONLY valid JSON with this exact schema:
       include: 'includes', offer: 'offers', accept: 'accepts', cancel: 'cancels',
       are: 'is', were: 'was'
     };
+    const thirdGuardBeforeRe = /\b(?:did|does|do|will|would|can|could|should|must|may|might|to|let|lets|make|makes|made|help|helps|helped)\s+$/i;
     const thirdRe = new RegExp(`\\b(he|she|it)\\s+(${Object.keys(thirdMap).join('|')})\\b`, 'gi');
-    applyRule(thirdRe, (_m, subj, v) => `${subj} ${thirdMap[v.toLowerCase()] || v}`, (m, f) => `Chủ ngữ ngôi thứ 3 số ít cần chia động từ ("${m}" → "${f}").`);
+    applyRule(thirdRe, (match, subj, v, offset, fullStr) => {
+      const before = fullStr.slice(Math.max(0, offset - 28), offset);
+      if (thirdGuardBeforeRe.test(before)) return match;
+      return `${subj} ${thirdMap[v.toLowerCase()] || v}`;
+    }, (m, f) => `Chủ ngữ ngôi thứ 3 số ít cần chia động từ ("${m}" → "${f}").`);
 
-    // Modal / do-support / infinitive "to" followed by -ed / -s on common regular verbs
-    applyRule(/\b(will|would|can|could|should|must|may|might|did not|didn't|does not|doesn't|do not|don't)\s+([a-z]{3,}ed)\b/gi, (_m, aux, verb) => {
+    // Modal / do-support followed by past-tense -ed (exclude valid base verbs ending in -ed)
+    const VALID_BASE_ED_VERBS = new Set([
+      'succeed', 'proceed', 'exceed', 'speed', 'bleed', 'breed', 'embed',
+      'shred', 'tread', 'need', 'feed', 'heed', 'seed', 'weed', 'shed', 'fled', 'wed', 'sled'
+    ]);
+    applyRule(/\b(will|would|can|could|should|must|may|might|did not|didn't|does not|doesn't|do not|don't)\s+([a-z]{3,}ed)\b/gi, (match, aux, verb) => {
+      if (VALID_BASE_ED_VERBS.has(verb.toLowerCase())) return match;
       const base = verb.toLowerCase().endsWith('ied') ? `${verb.slice(0, -3)}y` : verb.slice(0, -2);
       return `${aux} ${base}`;
     }, (m, f) => `Sau trợ động từ/động từ khuyết thiếu dùng nguyên thể không "ed" ("${m}" → "${f}").`);
 
-    // Missing article before common countable workplace nouns ("to office" -> "to the office")
-    applyRule(/\b(to|at|in)\s+(office|meeting|company|department|contract|agreement)\b/gi, (_m, prep, noun) => `${prep} the ${noun}`, (m, f) => `Thiếu mạo từ "the" trước danh từ đếm được ("${m}" → "${f}").`);
+    // Missing article strictly for bare "to office" (never flag "in agreement", "to office supplies", "at company headquarters")
+    applyRule(/\b(to)\s+(office)(?=\s*(?:$|[.,!?;:]|(?:and|but|today|tomorrow|yesterday|early|late|every|on|at|by)\b))/gi, (_m, prep, noun) => `${prep} the ${noun}`, (m, f) => `Thiếu mạo từ "the" trước danh từ đếm được ("${m}" → "${f}").`);
 
-    // Coordinated 3rd-person singular verb ("She goes ... and sign" -> "and signs")
+    // Coordinated 3rd-person singular verb ("She goes ... and sign" -> "and signs"), skipping modals/infinitives/questions/causatives
+    const coordSkipSpanRe = /\b(?:will|would|can|could|should|must|may|might|did|does|didn't|doesn't|let|lets|make|makes|made|help|helps|helped)\b|\bto\s+(?!the\b|a\b|an\b|my\b|your\b|his\b|her\b|our\b|their\b|this\b|that\b|these\b|those\b)[a-z]+\b/i;
     const thirdCoordRe = new RegExp(`(\\b(?:he|she|it)\\b[^.!?]*?\\band\\s+)(${Object.keys(thirdMap).filter(k => !k.includes("'") && !k.includes(' ') && k !== 'are' && k !== 'were').join('|')})\\b`, 'gi');
-    applyRule(thirdCoordRe, (_m, prefix, v) => `${prefix}${thirdMap[v.toLowerCase()] || v}`, (m, f) => {
+    applyRule(thirdCoordRe, (match, prefix, v, offset, fullStr) => {
+      const before = fullStr.slice(Math.max(0, offset - 28), offset);
+      if (thirdGuardBeforeRe.test(before) || coordSkipSpanRe.test(prefix)) return match;
+      return `${prefix}${thirdMap[v.toLowerCase()] || v}`;
+    }, (m, f) => {
       const fixedV = f.split(/\s+/).pop();
       const origV = m.split(/\s+/).pop();
       return `Động từ nối sau "and" cũng phải chia theo ngôi thứ 3 số ít ("${origV}" → "${fixedV}").`;
@@ -2844,33 +2929,23 @@ Learner's sentence: "${sentence}"
 Check ALL grammar, tense, subject-verb agreement, article (a/an/the), preposition, word form, and spelling errors. If there are ANY grammar errors, lower the score accordingly (<=75 for 1 error, <=55 for 2+ errors) and provide the exact grammatically corrected version of the learner's sentence in "corrected".
 Return ONLY valid JSON: {"score":<0-100>,"isCorrect":<bool>,"termUsed":<bool>,"cefr":"<A1|A2|B1|B2|C1>","tone":"<short Vietnamese label>","errors":[{"wrong":"...","fix":"...","reason":"concise Vietnamese explanation"}],"corrected":"<exact corrected English sentence>","tip":"<concise Vietnamese feedback>"}`;
       try {
-        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.2 } })
         });
         if (!res.ok) throw new Error(`API ${res.status}`);
         const data = await res.json();
-        const parsed = JSON.parse(data?.candidates?.[0]?.content?.parts?.[0]?.text || '');
+        const parsed = parseGeminiJson(data?.candidates?.[0]?.content?.parts?.[0]?.text || '');
         if (parsed && typeof parsed.score === 'number') {
           return Object.assign({ source: 'gemini', errors: [], exampleRef: wordItem?.example || '' }, parsed);
         }
       } catch (_) { /* fall through to LanguageTool */ }
     }
 
-    // Tier 2: Free LanguageTool Public API + local rules second-pass backup
+    // Tier 2: Free LanguageTool Public API (do not overwrite valid LanguageTool verdict with local regex rules)
     const ltResult = await checkGrammarWithLanguageTool(String(sentence || '').trim());
     if (ltResult) {
-      const secondPass = runLocalGrammarRules(ltResult.corrected);
-      if (secondPass.errors.length) {
-        const mergedErrors = [...ltResult.errors];
-        secondPass.errors.forEach(se => {
-          if (!mergedErrors.some(me => me.wrong.toLowerCase() === se.wrong.toLowerCase() && me.fix.toLowerCase() === se.fix.toLowerCase())) {
-            mergedErrors.push(se);
-          }
-        });
-        return buildGrammarVerdict(sentence, wordItem, { corrected: secondPass.corrected, errors: mergedErrors }, 'languagetool');
-      }
       return buildGrammarVerdict(sentence, wordItem, ltResult, 'languagetool');
     }
 
@@ -2884,7 +2959,7 @@ Return ONLY valid JSON: {"score":<0-100>,"isCorrect":<bool>,"termUsed":<bool>,"c
     if (Array.isArray(clozeBank) && clozeBank.length) {
       for (const entry of clozeBank) {
         if (entry && entry.sentence) {
-          const filled = entry.sentence.replace('______', item.word.toLowerCase());
+          const filled = entry.sentence.replace(/______/g, item.word.toLowerCase());
           if (!usedSet || !usedSet.has(filled)) {
             if (usedSet) usedSet.add(filled);
             return filled;
@@ -2917,8 +2992,9 @@ Return ONLY valid JSON: {"score":<0-100>,"isCorrect":<bool>,"termUsed":<bool>,"c
       ]);
     }
     if (pos === 'adj') {
+      const adjArt = (/^[aeiou]/i.test(lowerW) && !/^(uni|use|user|useful|usual|euro|one|once)/i.test(lowerW)) ? 'an' : 'a';
       return pickUnique([
-        `Management requested an ${lowerW} approach for the upcoming project phase.`,
+        `Management requested ${adjArt} ${lowerW} approach for the upcoming project phase.`,
         `Supervisors noted that ${lowerW} procedures help clients and partners stay fully aligned.`,
         `Please confirm that every ${lowerW} detail is verified before the weekly briefing.`,
         `Recent feedback showed that ${lowerW} scheduling improves coordination across all branches.`,
@@ -3007,6 +3083,7 @@ Return ONLY valid JSON: {"score":<0-100>,"isCorrect":<bool>,"termUsed":<bool>,"c
     isMicSupported,
     isSecureForPersistentMic,
     releaseMic,
+    revokeAudioUrl,
     stopRecording,
     normalizeText,
     similarityPct,

@@ -121,6 +121,8 @@
     grmCorrectedRecording: false,
     grmCorrectedGrading: false,
     grmCorrectedPronResult: null,
+    grmGraded: false,
+    grmLastGradedText: '',
 
     // Dynamic Set Reading
     setReading: null,
@@ -226,6 +228,7 @@
   const mobileThemeBtn = document.getElementById('mobile-theme-btn');
   const mobileSettingsBtn = document.getElementById('mobile-settings-btn');
   const mobileStreakPill = document.getElementById('mobile-streak-pill');
+  const sidebarSyncBtn = document.getElementById('sidebar-sync-btn');
 
   let toastTimer = null;
   let autoPlayTimer = null;
@@ -625,8 +628,9 @@
     `;
   }
 
-  function createLiveMicCallbacks() {
+  function createLiveMicCallbacks(surface = 'default') {
     return {
+      surface,
       onLevel: lvl => {
         const bar = document.getElementById('live-mic-bar');
         if (bar) bar.style.width = `${Math.max(8, lvl)}%`;
@@ -646,7 +650,10 @@
     if (wordId) {
       const score = Number(report.overallScore) || 0;
       if (opts.reviewVocab && typeof Store.reviewVocab === 'function') {
-        Store.reviewVocab(wordId, score >= (opts.reviewGoodThreshold || 82) ? 'good' : 'hard', { skipTrouble: true });
+        Store.reviewVocab(wordId, score >= (opts.reviewGoodThreshold || 82) ? 'good' : 'hard', {
+          skipTrouble: true,
+          preserveMastered: true
+        });
       }
       const passThreshold = typeof opts.resolveThreshold === 'number' ? opts.resolveThreshold : 85;
       if (score < 70 && typeof Store.recordTrouble === 'function') {
@@ -1126,6 +1133,8 @@
       ui.grmCorrectedRecording = false;
       ui.grmCorrectedGrading = false;
       ui.grmCorrectedPronResult = null;
+      ui.grmGraded = false;
+      ui.grmLastGradedText = '';
     } else if (mode === 'all-in-one') {
       initAllInOne(masteredWords);
     } else if (mode === 'dash') {
@@ -1434,29 +1443,33 @@
   function ensureCardExamples(card) {
     if (!card || !card.id || !Dictionary || typeof Dictionary.getWordExamplesWithVi !== 'function') return;
     const existing = ui.fcExamplesMap[card.id];
-    if (existing && (existing.loading || (existing.items && existing.items.some(it => it.vi)))) return;
+    if (existing && (existing.loading || existing.attempted)) return;
     const cached = Dictionary.getCachedWordExamples ? Dictionary.getCachedWordExamples(card.word) : null;
     if (cached && cached.some(it => it.vi)) {
-      ui.fcExamplesMap[card.id] = { loading: false, items: cached };
+      ui.fcExamplesMap[card.id] = { loading: false, attempted: true, items: cached };
       const slot = document.getElementById('fc-back-examples');
       if (slot && slot.dataset.wordId === card.id) slot.innerHTML = renderBackExamplesInner(card);
       return;
     }
     ui.fcExamplesMap[card.id] = {
       loading: true,
+      attempted: false,
       items: card.example ? [{ en: card.example, vi: '', source: 'toeic' }] : []
     };
     const slotNow = document.getElementById('fc-back-examples');
     if (slotNow && slotNow.dataset.wordId === card.id) slotNow.innerHTML = renderBackExamplesInner(card);
 
     Dictionary.getWordExamplesWithVi(card.word, card.example).then(items => {
-      ui.fcExamplesMap[card.id] = { loading: false, items };
+      ui.fcExamplesMap[card.id] = { loading: false, attempted: true, items };
       const slot = document.getElementById('fc-back-examples');
       if (slot && slot.dataset.wordId === card.id) {
         slot.innerHTML = renderBackExamplesInner(card);
       }
     }).catch(() => {
-      if (ui.fcExamplesMap[card.id]) ui.fcExamplesMap[card.id].loading = false;
+      if (ui.fcExamplesMap[card.id]) {
+        ui.fcExamplesMap[card.id].loading = false;
+        ui.fcExamplesMap[card.id].attempted = true;
+      }
     });
   }
 
@@ -1880,7 +1893,7 @@
     const isCorrect = isClozeTyping
       ? gradeClozeTyping(ui.ctxInput, q).exact
       : answered && q.options[ui.ctxSelected] === q.answer;
-    const completedSentence = q.stem.replace('______', q.answer);
+    const completedSentence = q.stem.replace(/______/g, q.answer);
 
     return `
       <div class="question-card" style="max-width:740px; margin:0 auto;">
@@ -2618,7 +2631,7 @@
           </div>
         </form>
 
-        ${studioDualHtml ? `<div style="margin-top: var(--space-3);">${studioDualHtml}</div>` : ''}
+        ${studioDualHtml ? `<div id="studio-dual-ipa" style="margin-top: var(--space-3);">${studioDualHtml}</div>` : ''}
 
         ${renderAudioStatusSlot()}
 
@@ -3279,7 +3292,14 @@
         Dictionary.lookup(query).then(enriched => {
           if (reqId === fullDictReqId && enriched && enriched.word) {
             ui.fullDictResult = enriched;
-            if (ui.view === 'dictionary') render();
+            if (ui.view === 'dictionary' && !ui.dictMicRecording && !ui.dictMicGrading) {
+              const resultsEl = document.getElementById('full-dict-results');
+              if (resultsEl) {
+                resultsEl.innerHTML = renderFullDictionaryResultHtml();
+              } else if (document.activeElement?.id !== 'full-dict-input') {
+                render();
+              }
+            }
           }
         }).catch(() => {});
       }
@@ -3287,7 +3307,16 @@
     }
 
     ui.fullDictLoading = true;
-    if (ui.view === 'dictionary') render();
+    if (ui.view === 'dictionary') {
+      const resultsEl = document.getElementById('full-dict-results');
+      const suggestEl = document.getElementById('full-dict-suggest-slot');
+      if (resultsEl) {
+        if (suggestEl) suggestEl.innerHTML = '';
+        resultsEl.innerHTML = renderFullDictionaryResultHtml();
+      } else {
+        render();
+      }
+    }
 
     try {
       if (!Dictionary || typeof Dictionary.lookup !== 'function') {
@@ -3311,7 +3340,14 @@
     } finally {
       if (reqId === fullDictReqId) {
         ui.fullDictLoading = false;
-        if (ui.view === 'dictionary') render();
+        if (ui.view === 'dictionary' && !ui.dictMicRecording && !ui.dictMicGrading) {
+          const resultsEl = document.getElementById('full-dict-results');
+          if (resultsEl && document.activeElement?.id === 'full-dict-input') {
+            resultsEl.innerHTML = renderFullDictionaryResultHtml();
+          } else {
+            render();
+          }
+        }
       }
     }
   }
@@ -3328,11 +3364,8 @@
     }
   }
 
-  function renderFullDictionary() {
-    const history = Store.getDictHistory ? Store.getDictHistory() : [];
+  function renderFullDictionaryResultHtml() {
     const res = ui.fullDictResult;
-    const suggestions = ui.fullDictSuggestions || [];
-
     const sourceLabelMap = {
       'free-dictionary-api': 'Free Dictionary API',
       'wiktionary': 'English Wiktionary',
@@ -3533,6 +3566,14 @@
         </div>
       `;
     }
+
+    return resultHtml;
+  }
+
+  function renderFullDictionary() {
+    const history = Store.getDictHistory ? Store.getDictHistory() : [];
+    const suggestions = ui.fullDictSuggestions || [];
+    const resultHtml = renderFullDictionaryResultHtml();
 
     viewRoot.innerHTML = `
       <div class="dict-page">
@@ -4090,7 +4131,7 @@
   /* ========================================================================
      7. GLOBAL SPACED REPETITION (FREE SRS QUEUE)
      ======================================================================== */
-  function initGlobalSRS() {
+  function initGlobalSRS(opts = {}) {
     const st = Store.getState().vocab;
     const now = Date.now();
     const all = Store.getAllWords();
@@ -4103,7 +4144,9 @@
     ui.fcGrading = false;
     ui.fcFamilyPreview = null;
     const firstSrs = ui.fcWords[0];
-    if (firstSrs) speakUS(firstSrs.word, { pos: firstSrs.pos || '', ipa: firstSrs.ipaUS || firstSrs.ipa || '' });
+    if (firstSrs && opts.autoSpeak !== false) {
+      speakUS(firstSrs.word, { pos: firstSrs.pos || '', ipa: firstSrs.ipaUS || firstSrs.ipa || '' });
+    }
   }
 
   function renderGlobalSRS() {
@@ -4471,6 +4514,9 @@
   if (mobileSettingsBtn) {
     mobileSettingsBtn.addEventListener('click', () => navigate('settings'));
   }
+  if (sidebarSyncBtn) {
+    sidebarSyncBtn.addEventListener('click', () => navigate('settings'));
+  }
 
   function toggleThemePreference() {
     const next = Store.getState().settings.theme === 'dark' ? 'light' : 'dark';
@@ -4537,10 +4583,25 @@
 
     if (act === 'speak-accent') {
       e.stopPropagation();
-      await speakEntry(btn.dataset.text, {
+      let speakText = btn.dataset.text;
+      let speakPos = btn.dataset.pos || '';
+      let speakIpa = btn.dataset.ipa || '';
+      if (ui.view === 'speaking-studio' && btn.closest('#studio-dual-ipa')) {
+        const ta = document.getElementById('custom-spk-input');
+        const liveTxt = (ta ? ta.value : ui.customSpkText).trim();
+        if (liveTxt) {
+          if (liveTxt !== speakText) {
+            speakPos = '';
+            speakIpa = '';
+          }
+          ui.customSpkText = liveTxt;
+          speakText = liveTxt;
+        }
+      }
+      await speakEntry(speakText, {
         accent: btn.dataset.accent || 'en-US',
-        pos: btn.dataset.pos || '',
-        ipa: btn.dataset.ipa || ''
+        pos: speakPos,
+        ipa: speakIpa
       });
       return;
     }
@@ -4600,7 +4661,7 @@
       ui.spkTipCardId = '';
       render();
       try {
-        const rec = await AI.recordAndRecognize(createLiveMicCallbacks());
+        const rec = await AI.recordAndRecognize(createLiveMicCallbacks('dict'));
         if (sess !== micSessionId) return;
         ui.dictMicRecording = false;
         ui.dictMicGrading = true;
@@ -4745,6 +4806,7 @@
       return;
     }
     if (act === 'fc-prev') {
+      if (!ui.fcWords.length) return;
       stopAnyActiveMic();
       clearAutoPlay();
       clearAudioStatus();
@@ -4755,6 +4817,7 @@
       return;
     }
     if (act === 'fc-next') {
+      if (!ui.fcWords.length) return;
       stopAnyActiveMic();
       clearAutoPlay();
       clearAudioStatus();
@@ -4805,6 +4868,7 @@
       const card = ui.fcWords[ui.fcIndex] || getWordById(btn.dataset.id);
       const targetWord = btn.dataset.word || card?.word || '';
       if (!targetWord) return;
+      clearAutoPlay();
       stopAnyActiveMic();
       const sess = micSessionId;
       maybeWarmupOnnxModel();
@@ -4815,7 +4879,7 @@
       ui.spkTipCardId = '';
       render();
       try {
-        const rec = await AI.recordAndRecognize(createLiveMicCallbacks());
+        const rec = await AI.recordAndRecognize(createLiveMicCallbacks('fc'));
         if (sess !== micSessionId) return;
         ui.fcRecording = false;
         ui.fcGrading = true;
@@ -4855,7 +4919,7 @@
       ui.spkTipCardId = '';
       render();
       try {
-        const rec = await AI.recordAndRecognize(createLiveMicCallbacks());
+        const rec = await AI.recordAndRecognize(createLiveMicCallbacks('list'));
         if (sess !== micSessionId) return;
         ui.listMicRecording = false;
         ui.listMicGrading = true;
@@ -5073,7 +5137,7 @@
       ui.spkTipCardId = '';
       render();
       try {
-        const rec = await AI.recordAndRecognize(createLiveMicCallbacks());
+        const rec = await AI.recordAndRecognize(createLiveMicCallbacks('trouble'));
         if (sess !== micSessionId) return;
         ui.troubleRecording = false;
         ui.troubleGrading = true;
@@ -5198,6 +5262,7 @@
     if (act === 'close-pron-card') {
       e.stopPropagation();
       const surface = btn.dataset.surface;
+      if (typeof AI.revokeAudioUrl === 'function' && surface) AI.revokeAudioUrl(surface);
       if (surface === 'fc') ui.fcMicResult = null;
       else if (surface === 'list') { ui.listMicResult = null; ui.listMicWordId = null; }
       else if (surface === 'dict') ui.dictMicResult = null;
@@ -5245,7 +5310,7 @@
       maybeWarmupOnnxModel();
       ui.spkRecording = true; ui.spkResult = null; ui.spkTipPhoneme = null; ui.spkTipCardId = ''; render();
       try {
-        const rec = await AI.recordAndRecognize(createLiveMicCallbacks());
+        const rec = await AI.recordAndRecognize(createLiveMicCallbacks('spk'));
         if (sess !== micSessionId) return;
         ui.spkRecording = false;
         ui.spkGrading = true;
@@ -5325,7 +5390,7 @@
       ui.spkTipCardId = '';
       render();
       try {
-        const rec = await AI.recordAndRecognize(createLiveMicCallbacks());
+        const rec = await AI.recordAndRecognize(createLiveMicCallbacks('custom-spk'));
         if (sess !== micSessionId) return;
         ui.customSpkRecording = false;
         ui.customSpkGrading = true;
@@ -5362,7 +5427,7 @@
       ui.spkTipCardId = '';
       render();
       try {
-        const rec = await AI.recordAndRecognize(createLiveMicCallbacks());
+        const rec = await AI.recordAndRecognize(createLiveMicCallbacks('grm-spoken'));
         if (sess !== micSessionId) return;
         const spokenTranscript = String(rec?.transcript || '').trim();
         if (spokenTranscript) {
@@ -5405,7 +5470,7 @@
       ui.spkTipCardId = '';
       render();
       try {
-        const rec = await AI.recordAndRecognize(createLiveMicCallbacks());
+        const rec = await AI.recordAndRecognize(createLiveMicCallbacks('grm-corrected'));
         if (sess !== micSessionId) return;
         ui.grmCorrectedRecording = false;
         ui.grmCorrectedGrading = true;
@@ -5441,7 +5506,14 @@
         const res = await AI.evaluateSentenceWithAI(ui.grmInput, t);
         if (ui.view !== 'set' || ui.setMode !== 'grammar' || ui.activeSetId !== startSetId || ui.grmIndex !== startIdx) return;
         ui.grmResult = res;
-        Store.reviewVocab(t.id, res.isCorrect && res.termUsed && res.score >= 75 ? 'good' : 'hard', { preserveMastered: true });
+        const normSentence = ui.grmInput.trim().toLowerCase();
+        if (!ui.grmGraded || ui.grmLastGradedText !== normSentence) {
+          if (!ui.grmGraded) {
+            Store.reviewVocab(t.id, res.isCorrect && res.termUsed && res.score >= 75 ? 'good' : 'hard', { preserveMastered: true });
+          }
+          ui.grmGraded = true;
+          ui.grmLastGradedText = normSentence;
+        }
       } catch (err) {
         if (ui.view !== 'set' || ui.setMode !== 'grammar' || ui.activeSetId !== startSetId || ui.grmIndex !== startIdx) return;
         showToast(err?.message || 'Không thể chấm câu lúc này.');
@@ -5456,12 +5528,18 @@
     if (act === 'grm-next') {
       stopAnyActiveMic();
       clearAudioStatus();
+      if (typeof AI.revokeAudioUrl === 'function') {
+        AI.revokeAudioUrl('grm-spoken');
+        AI.revokeAudioUrl('grm-corrected');
+      }
       ui.grmIndex++;
       ui.grmInput = '';
       ui.grmResult = null;
       ui.grmPronResult = null;
       ui.grmPronTarget = '';
       ui.grmCorrectedPronResult = null;
+      ui.grmGraded = false;
+      ui.grmLastGradedText = '';
       ui.spkTipPhoneme = null;
       ui.spkTipCardId = '';
       render();
@@ -5505,7 +5583,7 @@
       ui.spkTipCardId = '';
       render();
       try {
-        const rec = await AI.recordAndRecognize(createLiveMicCallbacks());
+        const rec = await AI.recordAndRecognize(createLiveMicCallbacks('aio'));
         if (sess !== micSessionId) return;
         ui.aioRecording = false;
         ui.aioGrading = true;
@@ -5754,7 +5832,7 @@
       render();
       const nextBtn = viewRoot.querySelector('[data-action="ctx-next"]');
       if (nextBtn) nextBtn.focus();
-      speakEntry(q.stem.replace('______', q.answer));
+      speakEntry(q.stem.replace(/______/g, q.answer));
     } else if (e.target.id === 'trouble-dict-form') {
       const inp = document.getElementById('trouble-dict-input');
       ui.troubleInput = inp ? inp.value : '';
@@ -5881,6 +5959,9 @@
       }
     } else if (e.target.id === 'grammar-textarea') {
       ui.grmInput = e.target.value;
+      if (ui.grmInput.trim().toLowerCase() !== ui.grmLastGradedText) {
+        ui.grmGraded = false;
+      }
     } else if (e.target.id === 'dash-time-range') {
       const sec = Math.max(2, Math.min(10, Number(e.target.value) || 6.5));
       Store.updateSettings({ dashTimeSec: sec });
@@ -5929,6 +6010,7 @@
         } catch (err) { showToast(err.message); }
       };
       reader.readAsText(file);
+      e.target.value = '';
     }
   });
 
@@ -6003,11 +6085,13 @@
       flipActiveFlashcard();
     } else if (ui.setMode === 'overview' && ui.view === 'set') {
       if (e.key === 'ArrowRight') {
+        if (!ui.fcWords.length) return;
         stopAnyActiveMic(); clearAutoPlay(); clearAudioStatus();
         ui.fcIndex = (ui.fcIndex + 1) % ui.fcWords.length; ui.fcFlipped = false; ui.fcMicResult = null; ui.fcFamilyPreview = null; render();
         const c = ui.fcWords[ui.fcIndex];
         if (c) speakUS(c.word, { pos: c.pos || '', ipa: c.ipaUS || c.ipa || '' });
       } else if (e.key === 'ArrowLeft') {
+        if (!ui.fcWords.length) return;
         stopAnyActiveMic(); clearAutoPlay(); clearAudioStatus();
         ui.fcIndex = (ui.fcIndex - 1 + ui.fcWords.length) % ui.fcWords.length; ui.fcFlipped = false; ui.fcMicResult = null; ui.fcFamilyPreview = null; render();
         const c = ui.fcWords[ui.fcIndex];
@@ -6065,14 +6149,24 @@
       updateSyncBadge();
       const becameSynced = snap.status === 'synced' && prevSyncStatus !== 'synced';
       prevSyncStatus = snap.status;
-      if (becameSynced && ['home', 'settings', 'mysets', 'srs'].includes(ui.view)) {
-        const ae = document.activeElement;
-        const typingSettings = ae && ['sync-email-input', 'sync-password-input', 'gemini-key-input', 'daily-goal-input'].includes(ae.id);
-        if (!typingSettings) render();
-      } else if (ui.view === 'settings') {
-        const ae = document.activeElement;
-        const typingSettings = ae && ['sync-email-input', 'sync-password-input', 'gemini-key-input', 'daily-goal-input'].includes(ae.id);
-        if (!typingSettings) render();
+      const ae = document.activeElement;
+      const isTyping = Boolean(ae && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName));
+      const isMicBusy = Boolean(
+        ui.fcRecording || ui.fcGrading || ui.listMicRecording || ui.listMicGrading ||
+        ui.dictMicRecording || ui.dictMicGrading || ui.aioRecording || ui.aioGrading ||
+        ui.troubleRecording || ui.troubleGrading || ui.grmMicRecording || ui.grmMicGrading ||
+        ui.grmCorrectedRecording || ui.grmCorrectedGrading || ui.spkRecording || ui.spkGrading ||
+        ui.customSpkRecording || ui.customSpkGrading
+      );
+      const isDashLive = ui.view === 'set' && ui.setMode === 'dash' && ui.dashActive && !ui.dashOver;
+      if (becameSynced && ['home', 'settings', 'mysets', 'srs', 'trouble', 'set'].includes(ui.view)) {
+        if (!isTyping && !isMicBusy && !isDashLive) {
+          if (ui.view === 'srs') initGlobalSRS({ autoSpeak: false });
+          else if (ui.view === 'trouble') initTroubleSession();
+          render();
+        }
+      } else if (ui.view === 'settings' && !isTyping) {
+        render();
       }
     });
     window.ToeicSync.init();

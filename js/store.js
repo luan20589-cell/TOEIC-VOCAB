@@ -26,6 +26,10 @@ window.ToeicStore = (function () {
       dictHistory: [],  // up to 20 recent unique lowercase dictionary queries
       speakingHistory: [], // [{ text, score, engine, date }]
       weakPhonemes: {},    // { 'θ': count, 'END:t': count }
+      resetAt: 0,
+      deletedCustomSetIds: {},   // { setId: deletedAtMs }
+      deletedSavedDictWords: {}, // { wordId: deletedAtMs }
+      troubleResolvedAt: {},     // { wordId: resolvedAtMs }
       updatedAt: 0,
       settings: {
         theme: 'dark',
@@ -104,6 +108,20 @@ window.ToeicStore = (function () {
     return clean;
   }
 
+  function sanitizeTimestampMap(raw, maxEntries = 500) {
+    const clean = {};
+    if (!isPlainObject(raw)) return clean;
+    const entries = Object.entries(raw)
+      .filter(([k, v]) => typeof k === 'string' && k && Number.isFinite(Number(v)) && Number(v) > 0)
+      .map(([k, v]) => [k, Number(v)]);
+    if (entries.length > maxEntries) {
+      entries.sort((a, b) => b[1] - a[1]);
+      entries.length = maxEntries;
+    }
+    entries.forEach(([k, v]) => { clean[k] = v; });
+    return clean;
+  }
+
   function normalizeState(parsed) {
     const base = defaultState();
     const src = isPlainObject(parsed) ? parsed : {};
@@ -125,6 +143,10 @@ window.ToeicStore = (function () {
       dictHistory: sanitizeDictHistory(src.dictHistory),
       speakingHistory: Array.isArray(src.speakingHistory) ? src.speakingHistory : [],
       weakPhonemes: isPlainObject(src.weakPhonemes) ? Object.assign({}, src.weakPhonemes) : {},
+      resetAt: Math.max(0, Number(src.resetAt) || 0),
+      deletedCustomSetIds: sanitizeTimestampMap(src.deletedCustomSetIds),
+      deletedSavedDictWords: sanitizeTimestampMap(src.deletedSavedDictWords),
+      troubleResolvedAt: sanitizeTimestampMap(src.troubleResolvedAt),
       updatedAt: Number(src.updatedAt) || 0,
       settings: mergedSettings
     };
@@ -241,6 +263,7 @@ window.ToeicStore = (function () {
     };
 
     state.trouble[id] = entry;
+    if (isPlainObject(state.troubleResolvedAt)) delete state.troubleResolvedAt[id];
     save();
     return entry;
   }
@@ -263,6 +286,8 @@ window.ToeicStore = (function () {
 
     if (entry.streakCorrect >= 2 || entry.score <= 0) {
       delete state.trouble[id];
+      if (!isPlainObject(state.troubleResolvedAt)) state.troubleResolvedAt = {};
+      state.troubleResolvedAt[id] = Date.now();
       save();
       return { graduated: true };
     }
@@ -426,18 +451,21 @@ window.ToeicStore = (function () {
       next.reps = 1;
       next.interval = 1;
       next.dueAt = now + DAY_MS;
+      next.updatedAt = now;
+      state.vocab[wordId] = next;
+      syncMasteredToday(wordId, wasMastered, false);
+      save();
     } else {
       next.status = 'mastered';
       next.reps = Math.max(2, (next.reps || 0) + 2);
       next.interval = Math.max(7, next.interval || 7);
       next.dueAt = now + next.interval * DAY_MS;
+      next.updatedAt = now;
+      state.vocab[wordId] = next;
+      syncMasteredToday(wordId, wasMastered, true);
       resolveTroubleStep(wordId, true);
       recordActivity(1, 10);
     }
-    next.updatedAt = now;
-    state.vocab[wordId] = next;
-    syncMasteredToday(wordId, wasMastered, next.status === 'mastered');
-    save();
     return next.status === 'mastered';
   }
 
@@ -579,16 +607,20 @@ window.ToeicStore = (function () {
       throw new Error('Không tìm thấy dòng hợp lệ. Hãy nhập theo dạng: Từ tiếng Anh | Nghĩa tiếng Việt');
     }
 
+    const nowTs = Date.now();
     const newSet = {
       id: setId,
       title: cleanTitle,
       titleEn: 'Custom Set',
       category: 'Bộ từ của tôi',
       isCustom: true,
+      createdAt: nowTs,
+      updatedAt: nowTs,
       count: words.length,
       words
     };
     state.customSets.unshift(newSet);
+    if (isPlainObject(state.deletedCustomSetIds)) delete state.deletedCustomSetIds[setId];
     save();
     return newSet;
   }
@@ -598,6 +630,10 @@ window.ToeicStore = (function () {
     if (setId === SAVED_DICT_SET_ID) return false;
     const removedSet = (state.customSets || []).find(s => s.id === setId);
     state.customSets = (state.customSets || []).filter(s => s.id !== setId);
+    if (removedSet) {
+      if (!isPlainObject(state.deletedCustomSetIds)) state.deletedCustomSetIds = {};
+      state.deletedCustomSetIds[setId] = Date.now();
+    }
     if (removedSet && Array.isArray(removedSet.words) && isPlainObject(state.trouble)) {
       removedSet.words.forEach(w => {
         if (w && w.id) delete state.trouble[w.id];
@@ -760,6 +796,7 @@ window.ToeicStore = (function () {
       setObj.words.unshift(wordItem);
     }
     setObj.count = setObj.words.length;
+    if (isPlainObject(state.deletedSavedDictWords)) delete state.deletedSavedDictWords[wordItem.id];
     save();
     return { saved: true, wordItem, setObj };
   }
@@ -777,6 +814,8 @@ window.ToeicStore = (function () {
     if (setObj.words.length === before) return false;
 
     setObj.count = setObj.words.length;
+    if (!isPlainObject(state.deletedSavedDictWords)) state.deletedSavedDictWords = {};
+    state.deletedSavedDictWords[targetId] = Date.now();
     if (isPlainObject(state.trouble)) {
       delete state.trouble[targetId];
     }
@@ -901,6 +940,14 @@ window.ToeicStore = (function () {
       ? state.masteredLog[today].filter(id => state.vocab[id]?.status === 'mastered')
       : [];
 
+    let effectiveStreak = state.streak || 0;
+    if (effectiveStreak > 0 && state.lastStudyDate && state.lastStudyDate !== today) {
+      const prev = new Date(state.lastStudyDate + 'T00:00:00');
+      const curr = new Date(today + 'T00:00:00');
+      const diffDays = Math.round((curr - prev) / DAY_MS);
+      if (!Number.isFinite(diffDays) || diffDays > 1) effectiveStreak = 0;
+    }
+
     return {
       totalSets: (window.TOEIC_SETS || []).length,
       customSetCount: (state.customSets || []).length,
@@ -915,7 +962,7 @@ window.ToeicStore = (function () {
       todayCount: todayMasteredIds.length,
       todayActivity: state.dailyLog[today] || 0,
       dailyGoal: state.dailyGoal,
-      streak: state.streak,
+      streak: effectiveStreak,
       xp: state.xp || 0,
       bestDashScore: state.bestDashScore || 0
     };
@@ -956,7 +1003,11 @@ window.ToeicStore = (function () {
     if (!isPlainObject(parsed) || !isPlainObject(parsed.vocab)) {
       throw new Error('File sao lưu không hợp lệ.');
     }
+    const existingKey = state.settings && state.settings.geminiApiKey ? state.settings.geminiApiKey : '';
     state = normalizeState(parsed);
+    if (!state.settings.geminiApiKey && existingKey) {
+      state.settings.geminiApiKey = existingKey;
+    }
     save();
     return state;
   }
@@ -964,9 +1015,12 @@ window.ToeicStore = (function () {
   function resetAll() {
     const keepKey = state.settings.geminiApiKey;
     const keepTheme = state.settings.theme;
+    const now = Date.now();
     state = defaultState();
     state.settings.geminiApiKey = keepKey;
     state.settings.theme = keepTheme;
+    state.resetAt = now;
+    state.updatedAt = now;
     save();
     return state;
   }

@@ -5,6 +5,7 @@ window.ToeicSync = (function () {
   const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_esvKE5wh21-L14LGb55rmQ_4-gc3SNM';
   const TABLE = 'user_state';
   const PUSH_DEBOUNCE_MS = 1800;
+  const LAST_SYNC_UID_KEY = 'toeic_last_sync_uid_v1';
 
   let client = null;
   let user = null;
@@ -13,8 +14,30 @@ window.ToeicSync = (function () {
   let lastError = '';
   let pushTimer = null;
   let activeSync = null;
+  let pendingPush = false;
   let initialized = false;
   const listeners = new Set();
+
+  function getLastSyncUserId() {
+    try { return localStorage.getItem(LAST_SYNC_UID_KEY) || ''; } catch (_) { return ''; }
+  }
+  function setLastSyncUserId(uid) {
+    try {
+      if (uid) localStorage.setItem(LAST_SYNC_UID_KEY, String(uid));
+      else localStorage.removeItem(LAST_SYNC_UID_KEY);
+    } catch (_) { /* ignore */ }
+  }
+
+  function mergeTimestampMaps(a, b) {
+    const out = {};
+    const objA = isPlainObject(a) ? a : {};
+    const objB = isPlainObject(b) ? b : {};
+    new Set([...Object.keys(objA), ...Object.keys(objB)]).forEach(k => {
+      const ts = Math.max(Number(objA[k]) || 0, Number(objB[k]) || 0);
+      if (ts > 0) out[k] = ts;
+    });
+    return out;
+  }
 
   function emit() {
     const snap = getStatus();
@@ -77,24 +100,39 @@ window.ToeicSync = (function () {
     const rem = isPlainObject(remoteRaw) ? remoteRaw : {};
     const locUpd = Number(loc.updatedAt) || 0;
     const remUpd = Number(rem.updatedAt) || 0;
+    const locReset = Number(loc.resetAt) || 0;
+    const remReset = Number(rem.resetAt) || 0;
+    const maxReset = Math.max(locReset, remReset);
+    const locSettings = isPlainObject(loc.settings) ? loc.settings : {};
+
+    // Respect resetAll() tombstone: never resurrect stale pre-reset progress from the other side
+    if (locReset > 0 && remUpd <= locReset) {
+      const kept = JSON.parse(JSON.stringify(loc));
+      kept.resetAt = maxReset;
+      kept.updatedAt = Math.max(locUpd, maxReset) || Date.now();
+      kept.settings = Object.assign({}, locSettings, { geminiApiKey: locSettings.geminiApiKey || '' });
+      return kept;
+    }
+    if (remReset > 0 && locUpd <= remReset) {
+      const kept = JSON.parse(JSON.stringify(rem));
+      kept.resetAt = maxReset;
+      kept.updatedAt = Math.max(remUpd, maxReset) || Date.now();
+      kept.settings = Object.assign({}, isPlainObject(rem.settings) ? rem.settings : {}, {
+        geminiApiKey: locSettings.geminiApiKey || ''
+      });
+      return kept;
+    }
+
     const newer = remUpd > locUpd ? rem : loc;
+    const deletedCustomSetIds = mergeTimestampMaps(loc.deletedCustomSetIds, rem.deletedCustomSetIds);
+    const deletedSavedDictWords = mergeTimestampMaps(loc.deletedSavedDictWords, rem.deletedSavedDictWords);
+    const troubleResolvedAt = mergeTimestampMaps(loc.troubleResolvedAt, rem.troubleResolvedAt);
 
     const dailyLog = {};
     const locLog = isPlainObject(loc.dailyLog) ? loc.dailyLog : {};
     const remLog = isPlainObject(rem.dailyLog) ? rem.dailyLog : {};
     new Set([...Object.keys(locLog), ...Object.keys(remLog)]).forEach(k => {
       dailyLog[k] = Math.max(Number(locLog[k]) || 0, Number(remLog[k]) || 0);
-    });
-
-    const masteredLog = {};
-    const locMLog = isPlainObject(loc.masteredLog) ? loc.masteredLog : {};
-    const remMLog = isPlainObject(rem.masteredLog) ? rem.masteredLog : {};
-    new Set([...Object.keys(locMLog), ...Object.keys(remMLog)]).forEach(k => {
-      const mergedIds = Array.from(new Set([
-        ...(Array.isArray(locMLog[k]) ? locMLog[k] : []),
-        ...(Array.isArray(remMLog[k]) ? remMLog[k] : [])
-      ].filter(id => typeof id === 'string' && id)));
-      if (mergedIds.length) masteredLog[k] = mergedIds;
     });
 
     const vocab = {};
@@ -105,20 +143,37 @@ window.ToeicSync = (function () {
       else vocab[id] = Object.assign({}, locV[id] || remV[id]);
     });
 
+    const masteredLog = {};
+    const locMLog = isPlainObject(loc.masteredLog) ? loc.masteredLog : {};
+    const remMLog = isPlainObject(rem.masteredLog) ? rem.masteredLog : {};
+    new Set([...Object.keys(locMLog), ...Object.keys(remMLog)]).forEach(k => {
+      const mergedIds = Array.from(new Set([
+        ...(Array.isArray(locMLog[k]) ? locMLog[k] : []),
+        ...(Array.isArray(remMLog[k]) ? remMLog[k] : [])
+      ].filter(id => typeof id === 'string' && id && (!vocab[id] || vocab[id].status === 'mastered'))));
+      if (mergedIds.length) masteredLog[k] = mergedIds;
+    });
+
     const trouble = {};
     const locT = isPlainObject(loc.trouble) ? loc.trouble : {};
     const remT = isPlainObject(rem.trouble) ? rem.trouble : {};
     new Set([...Object.keys(locT), ...Object.keys(remT)]).forEach(id => {
-      if (locT[id] && remT[id]) {
-        trouble[id] = Object.assign({}, (Number(remT[id].lastAt) || 0) > (Number(locT[id].lastAt) || 0) ? remT[id] : locT[id]);
-      } else {
-        trouble[id] = Object.assign({}, locT[id] || remT[id]);
-      }
+      const rec = (locT[id] && remT[id])
+        ? Object.assign({}, (Number(remT[id].lastAt) || 0) > (Number(locT[id].lastAt) || 0) ? remT[id] : locT[id])
+        : Object.assign({}, locT[id] || remT[id]);
+      const resolvedTs = Number(troubleResolvedAt[id]) || 0;
+      if (resolvedTs > 0 && resolvedTs >= (Number(rec.lastAt) || 0)) return;
+      trouble[id] = rec;
     });
 
     const setsMap = new Map();
     const mergeSet = s => {
       if (!isPlainObject(s) || !s.id || !Array.isArray(s.words)) return;
+      if (s.id !== 'saved-dict-words') {
+        const delTs = Number(deletedCustomSetIds[s.id]) || 0;
+        const setTs = Number(s.updatedAt || s.createdAt) || 0;
+        if (delTs > 0 && delTs >= setTs) return;
+      }
       const prev = setsMap.get(s.id);
       if (!prev) {
         setsMap.set(s.id, JSON.parse(JSON.stringify(s)));
@@ -126,13 +181,27 @@ window.ToeicSync = (function () {
       }
       const wordMap = new Map();
       [...(prev.words || []), ...s.words].forEach(w => {
-        if (isPlainObject(w) && w.id) wordMap.set(w.id, Object.assign({}, w));
+        if (!isPlainObject(w) || !w.id) return;
+        const existingW = wordMap.get(w.id);
+        if (!existingW || (Number(w.savedAt) || 0) >= (Number(existingW.savedAt) || 0)) {
+          wordMap.set(w.id, Object.assign({}, w));
+        }
       });
       const words = Array.from(wordMap.values());
       setsMap.set(s.id, Object.assign({}, prev, s, { words, count: words.length }));
     };
     (Array.isArray(rem.customSets) ? rem.customSets : []).forEach(mergeSet);
     (Array.isArray(loc.customSets) ? loc.customSets : []).forEach(mergeSet);
+
+    const savedDict = setsMap.get('saved-dict-words');
+    if (savedDict && Array.isArray(savedDict.words)) {
+      savedDict.words = savedDict.words.filter(w => {
+        const delTs = Number(deletedSavedDictWords[w.id]) || 0;
+        const savedTs = Number(w.savedAt) || 0;
+        return !(delTs > 0 && delTs >= savedTs);
+      });
+      savedDict.count = savedDict.words.length;
+    }
 
     const dictHistory = [];
     const seenDict = new Set();
@@ -163,7 +232,6 @@ window.ToeicSync = (function () {
     });
 
     const lastDates = [loc.lastStudyDate, rem.lastStudyDate].filter(d => typeof d === 'string' && d).sort();
-    const locSettings = isPlainObject(loc.settings) ? loc.settings : {};
     const remSettings = isPlainObject(rem.settings) ? rem.settings : {};
     const mergedSettings = Object.assign({}, locSettings, remUpd > locUpd ? remSettings : locSettings);
     // Keep Gemini API key strictly on the current device
@@ -183,6 +251,10 @@ window.ToeicSync = (function () {
       dictHistory,
       speakingHistory,
       weakPhonemes,
+      resetAt: maxReset,
+      deletedCustomSetIds,
+      deletedSavedDictWords,
+      troubleResolvedAt,
       settings: mergedSettings,
       updatedAt: Math.max(locUpd, remUpd) || Date.now()
     };
@@ -201,6 +273,10 @@ window.ToeicSync = (function () {
 
   function schedulePush() {
     if (!client || !user) return;
+    if (activeSync) {
+      pendingPush = true;
+      return;
+    }
     if (pushTimer) clearTimeout(pushTimer);
     pushTimer = setTimeout(() => {
       pushTimer = null;
@@ -208,22 +284,54 @@ window.ToeicSync = (function () {
     }, PUSH_DEBOUNCE_MS);
   }
 
+  function flushPendingPush() {
+    if (!client || !user) return;
+    if (pushTimer) {
+      clearTimeout(pushTimer);
+      pushTimer = null;
+      pushNow();
+    } else if (pendingPush && !activeSync) {
+      pendingPush = false;
+      pushNow();
+    }
+  }
+
   async function pushNow() {
     if (!client || !user) return { ok: false, reason: 'signed-out' };
-    if (activeSync) return activeSync;
+    if (activeSync) {
+      pendingPush = true;
+      return activeSync;
+    }
     const Store = window.ToeicStore;
     if (!Store) return { ok: false, reason: 'no-store' };
+    if (pushTimer) { clearTimeout(pushTimer); pushTimer = null; }
     status = 'syncing';
     lastError = '';
     emit();
     const run = (async () => {
       try {
+        // Pull latest cloud state first so we never clobber updates from another device
+        const { data, error: fetchErr } = await client
+          .from(TABLE)
+          .select('state, updated_at')
+          .eq('user_id', user.id)
+          .maybeSingle();
+        if (fetchErr) throw fetchErr;
+
+        const localState = Store.getState();
+        const remoteState = data && isPlainObject(data.state) ? data.state : null;
+        if (remoteState) {
+          const merged = mergeStates(localState, remoteState);
+          Store.replaceStateSilent(merged);
+        }
+
         const clean = stripSecrets(Store.getState());
         const nowIso = new Date().toISOString();
         const { error } = await client
           .from(TABLE)
           .upsert({ user_id: user.id, state: clean, updated_at: nowIso }, { onConflict: 'user_id' });
         if (error) throw error;
+        setLastSyncUserId(user.id);
         status = 'synced';
         lastSyncedAt = Date.now();
         return { ok: true };
@@ -234,6 +342,10 @@ window.ToeicSync = (function () {
       } finally {
         activeSync = null;
         emit();
+        if (pendingPush && client && user) {
+          pendingPush = false;
+          pushNow();
+        }
       }
     })();
     activeSync = run;
@@ -260,9 +372,19 @@ window.ToeicSync = (function () {
 
         const localState = Store.getState();
         const remoteState = data && isPlainObject(data.state) ? data.state : null;
-        const merged = remoteState ? mergeStates(localState, remoteState) : stripSecrets(localState);
+        const prevUid = getLastSyncUserId();
+        const switchedAccount = Boolean(prevUid && prevUid !== user.id);
 
-        if (remoteState) {
+        if (switchedAccount) {
+          // Switching accounts on the same browser: never mix old account's local progress into the new account
+          if (remoteState) {
+            Store.replaceStateSilent(remoteState);
+          } else {
+            const keepTheme = localState?.settings?.theme || 'dark';
+            Store.replaceStateSilent({ settings: { theme: keepTheme }, updatedAt: Date.now() });
+          }
+        } else if (remoteState) {
+          const merged = mergeStates(localState, remoteState);
           Store.replaceStateSilent(merged);
         }
 
@@ -272,9 +394,10 @@ window.ToeicSync = (function () {
           .upsert({ user_id: user.id, state: clean, updated_at: new Date().toISOString() }, { onConflict: 'user_id' });
         if (upsertErr) throw upsertErr;
 
+        setLastSyncUserId(user.id);
         status = 'synced';
         lastSyncedAt = Date.now();
-        return { ok: true, pulled: Boolean(remoteState) };
+        return { ok: true, pulled: Boolean(remoteState), switchedAccount };
       } catch (err) {
         status = 'error';
         lastError = friendlyAuthError(err);
@@ -282,6 +405,10 @@ window.ToeicSync = (function () {
       } finally {
         activeSync = null;
         emit();
+        if (pendingPush && client && user) {
+          pendingPush = false;
+          pushNow();
+        }
       }
     })();
     activeSync = run;
@@ -291,7 +418,12 @@ window.ToeicSync = (function () {
   async function signUp(email, password) {
     if (!client) return { ok: false, error: 'Không kết nối được dịch vụ đồng bộ (offline).' };
     try {
-      const { data, error } = await client.auth.signUp({ email: String(email || '').trim(), password: String(password || '') });
+      const redirectTo = (typeof window !== 'undefined' && window.location && /^https?:/.test(window.location.protocol))
+        ? `${window.location.origin}${window.location.pathname}`
+        : undefined;
+      const payload = { email: String(email || '').trim(), password: String(password || '') };
+      if (redirectTo) payload.options = { emailRedirectTo: redirectTo };
+      const { data, error } = await client.auth.signUp(payload);
       if (error) throw error;
       if (data.session && data.user) {
         user = data.user;
@@ -375,9 +507,16 @@ window.ToeicSync = (function () {
       }
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', () => {
-          if (document.visibilityState === 'visible' && user && Date.now() - lastSyncedAt > 15000) {
+          if (document.visibilityState === 'hidden') {
+            flushPendingPush();
+          } else if (document.visibilityState === 'visible' && user && Date.now() - lastSyncedAt > 15000) {
             syncNow();
           }
+        });
+      }
+      if (typeof window !== 'undefined') {
+        window.addEventListener('pagehide', () => {
+          flushPendingPush();
         });
       }
     } catch (err) {

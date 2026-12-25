@@ -130,9 +130,10 @@ window.ToeicDictionary = (function () {
     return fetch(url, init);
   }
 
-  async function fetchJsonWithTimeout(url) {
+  async function fetchJsonWithTimeout(url, timeoutMs = FETCH_TIMEOUT_MS) {
+    const ms = Math.max(50, Number(timeoutMs) || FETCH_TIMEOUT_MS);
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller ? setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS) : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), ms) : null;
     try {
       const res = await doFetch(url, controller ? { signal: controller.signal } : undefined);
       if (timeoutId) clearTimeout(timeoutId);
@@ -1037,7 +1038,8 @@ window.ToeicDictionary = (function () {
   }
 
   function getCachedWordExamples(word) {
-    const key = normalizeQuery(word).toLowerCase();
+    const clean = normalizeQuery(String(word || '').replace(/\([^)]*\)/g, ' ')) || normalizeQuery(word);
+    const key = clean.toLowerCase();
     if (!key) return null;
     const hit = examplesCache[key];
     return hit && Array.isArray(hit.items) && hit.items.length ? hit.items : null;
@@ -1082,21 +1084,29 @@ window.ToeicDictionary = (function () {
   }
 
   async function getWordExamplesWithVi(word, fallbackExample) {
-    const norm = normalizeQuery(word);
-    const key = norm.toLowerCase();
+    const cleanWord = normalizeQuery(String(word || '').replace(/\([^)]*\)/g, ' ')) || normalizeQuery(word);
+    const key = cleanWord.toLowerCase();
     const fb = String(fallbackExample || '').replace(/\s+/g, ' ').trim();
     if (!key) return fb ? [{ en: fb, vi: '', source: 'toeic' }] : [];
 
-    const cached = getCachedWordExamples(norm);
+    const cached = getCachedWordExamples(cleanWord);
     if (cached && cached.some(it => it.vi)) return cached;
 
     let enList = [];
     let fromFreeDict = false;
-    if (isOnline()) {
+
+    // Reuse cached full-dictionary examples if already fetched, avoiding a duplicate Free Dictionary API call
+    const dictCached = memoryCache[key];
+    if (dictCached && Array.isArray(dictCached.meanings)) {
+      enList = extractFreeDictExamples([dictCached], cleanWord);
+      fromFreeDict = enList.length > 0;
+    }
+
+    if (!enList.length && isOnline()) {
       const p1Url = `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(key)}`;
       const p1Res = await fetchJsonWithTimeout(p1Url, 5500);
       if (p1Res.ok && p1Res.data) {
-        enList = extractFreeDictExamples(p1Res.data, norm);
+        enList = extractFreeDictExamples(p1Res.data, cleanWord);
         fromFreeDict = enList.length > 0;
       }
     }
@@ -1155,6 +1165,7 @@ window.ToeicDictionary = (function () {
     findSpellSuggestions,
     getCachedWordExamples,
     getWordExamplesWithVi,
+    fetchJsonWithTimeout,
     getCacheStats,
     clearCache,
     _setProvidersForTest
