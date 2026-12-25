@@ -35,6 +35,8 @@
     activeSetId: null,
     setMode: 'overview',   // overview | srs | context | learn | match | dictation | speaking | grammar | dash | all-in-one
     fromGlobalSrs: false,
+    troubleBackView: 'home',
+    pairsBackView: 'home',
     homeSearch: '',
     homeCategory: 'all',
 
@@ -990,6 +992,12 @@
     ui.spkTipCardId = '';
     ui.fromGlobalSrs = false;
     resetSrsSessionMeta();
+    if (view === 'trouble') {
+      ui.troubleBackView = ui.view === 'mysets' ? 'mysets' : 'home';
+    }
+    if (view === 'pairs') {
+      ui.pairsBackView = ui.view === 'mysets' ? 'mysets' : 'home';
+    }
     ui.view = view;
     if (view === 'srs') initGlobalSRS();
     if (view === 'trouble') initTroubleSession();
@@ -1793,7 +1801,6 @@
     const flipEl = document.getElementById('fc-flip-card');
     if (flipEl) {
       flipEl.classList.toggle('is-flipped', ui.fcFlipped);
-      flipEl.setAttribute('aria-pressed', String(ui.fcFlipped));
       const card = ui.fcWords[ui.fcIndex];
       if (ui.fcFlipped && card) ensureCardExamples(card);
       if (isActiveSrsMode() && card) {
@@ -1818,7 +1825,7 @@
       ? Store.getDailyBatch(setObj)
       : { words: setObj?.words || [], remainingUnstudied: 0 };
 
-    const scopeBarHtml = (!isSrsMode && setObj) ? `
+    const scopeBarHtml = (!isSrsMode && setObj && !setObj.isVirtual) ? `
       <div class="fc-scope-bar" role="group" aria-label="Chọn phạm vi thẻ học">
         <span class="srs-mode-label">Phạm vi:</span>
         <div class="srs-mode-pills">
@@ -1830,10 +1837,15 @@
 
     // SRS empty state (no due words at all in this topic)
     if (isSrsMode && !ui.fcWords.length && ui.srsSessionDoneCount === 0) {
+      const todayPending = typeof Store.getSrsForecast === 'function'
+        ? (Store.getSrsForecast(1, setObj ? setObj.words : null)[0]?.count || 0)
+        : 0;
       return `
         <div class="empty-state srs-complete-card" style="margin-bottom: var(--space-5);">
-          <h2>Chưa có từ nào đến hạn</h2>
-          <p>Các từ bạn chấm ở 4 mức chưa thuộc (<strong>Again / Hard / Good / Easy</strong>) sẽ tự xuất hiện tại đây khi đến lịch ôn.</p>
+          <h2>Chưa có từ nào đến hạn ngay lúc này</h2>
+          <p>${todayPending > 0
+            ? `Hiện có <strong>${todayPending} thẻ</strong> sẽ đến hạn ôn lại sau vài phút/giờ nữa trong hôm nay (xem biểu đồ bên dưới).`
+            : 'Các từ bạn chấm ở 4 mức chưa thuộc (<strong>Again / Hard / Good / Easy</strong>) sẽ tự xuất hiện tại đây khi đến lịch ôn.'}</p>
           ${renderSrsForecastChartHtml(setObj ? setObj.words : null)}
           <div class="srs-complete-actions">
             <button class="btn btn-primary" type="button" data-action="set-mode" data-mode="overview">Về Flashcard &amp; Từ</button>
@@ -2066,7 +2078,7 @@
         ${scopeBarHtml}
         ${srsModeBarHtml}
         <div class="fc-flip-scene">
-          <div id="fc-flip-card" class="flashcard fc-flip-card ${ui.fcFlipped ? 'is-flipped' : ''}" data-action="fc-flip" tabindex="0" role="button" aria-pressed="${ui.fcFlipped}" aria-label="Nhấp hoặc nhấn Space để lật thẻ">
+          <div id="fc-flip-card" class="flashcard fc-flip-card ${ui.fcFlipped ? 'is-flipped' : ''}" data-action="fc-flip" tabindex="0" role="region" aria-label="Thẻ Flashcard — nhấp vào nền thẻ hoặc nhấn Space để lật">
             <!-- FRONT FACE -->
             <div class="fc-face fc-face-front">
               <div class="fc-top">
@@ -2805,13 +2817,19 @@
               </div>
               <div class="ipa-phoneme-row">
                 <span style="color:var(--text-muted);">/</span>
-                ${phList.map(ph => {
-                  if (ph.isStress) return `<span class="ph-pill stress" title="Trọng âm">${esc(ph.symbol)}</span>`;
-                  const stCls = ph.status === 'ok' ? 'ok' : ph.status === 'warn' ? 'warn' : ph.status === 'miss' ? 'miss' : '';
-                  const titleText = ph.actual ? `Nghe được: ${ph.actual} — Nhấn để xem cách đọc âm /${ph.symbol}/` : `Nhấn để xem hướng dẫn khẩu hình âm /${ph.symbol}/`;
-                  return `<button type="button" class="ph-pill ${stCls}" data-action="inspect-phoneme" data-sym="${esc(ph.symbol)}" title="${esc(titleText)}">${esc(ph.symbol)}</button>`;
+                ${phList.map((ph, idx) => {
+                  const isLast = idx === phList.length - 1;
+                  let pillHtml = '';
+                  if (ph.isStress) {
+                    pillHtml = `<span class="ph-pill stress" title="Trọng âm">${esc(ph.symbol)}</span>`;
+                  } else {
+                    const stCls = ph.status === 'ok' ? 'ok' : ph.status === 'warn' ? 'warn' : ph.status === 'miss' ? 'miss' : '';
+                    const titleText = ph.actual ? `Nghe được: ${ph.actual} — Nhấn để xem cách đọc âm /${ph.symbol}/` : `Nhấn để xem hướng dẫn khẩu hình âm /${ph.symbol}/`;
+                    pillHtml = `<button type="button" class="ph-pill ${stCls}" data-action="inspect-phoneme" data-sym="${esc(ph.symbol)}" title="${esc(titleText)}">${esc(ph.symbol)}</button>`;
+                  }
+                  return isLast ? `<span class="ph-slash-end">${pillHtml}<span style="color:var(--text-muted);">/</span></span>` : pillHtml;
                 }).join('')}
-                <span style="color:var(--text-muted);">/</span>
+                ${phList.length === 0 ? '<span style="color:var(--text-muted);">/</span>' : ''}
               </div>
               ${insertions.length ? `
                 <div class="ipa-insertions-row">
@@ -2828,7 +2846,7 @@
         }).join('')}
       </div>
       ${ui.spkTipPhoneme ? `
-        <div class="coach-item" style="margin-bottom:var(--space-3);">
+        <div id="spk-tip-panel" class="coach-item spk-tip-panel" style="margin-bottom:var(--space-3);">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <strong>Hướng dẫn khẩu hình âm /${esc(ui.spkTipPhoneme)}/</strong>
             <button class="btn btn-ghost btn-sm btn-compact" type="button" data-action="close-phoneme-tip">Đóng</button>
@@ -2959,6 +2977,27 @@
       : { word: targetText, ipaUS: sentenceJoinedIpaUs || '' };
 
     const spkScopeLabel = ui.batchPoolScope === 'today' ? `Lô hôm nay (${ui.spkItems.length} từ)` : `Cả chủ đề (${ui.spkItems.length} từ)`;
+    let sentenceViHtml = '';
+    if (!isWordStage) {
+      const exEntry = ui.fcExamplesMap[t.id];
+      const cachedEx = (!exEntry && Dictionary?.getCachedWordExamples) ? Dictionary.getCachedWordExamples(t.word) : null;
+      const exList = exEntry?.items || cachedEx || [];
+      const matchedEx = exList.find(x => x.en && t.example && x.en.trim().toLowerCase() === t.example.trim().toLowerCase()) || exList[0];
+      if (matchedEx?.vi) {
+        sentenceViHtml = `<div class="fc-example-vi" style="margin-top:4px;">${esc(matchedEx.vi)}</div>`;
+      } else if (!exEntry || (!exEntry.attempted && !exEntry.loading)) {
+        setTimeout(() => {
+          ensureCardExamples(t);
+          if (Dictionary?.getWordExamplesWithVi) {
+            Dictionary.getWordExamplesWithVi(t.word, t.example).then(() => {
+              if (ui.view === 'set' && ui.setMode === 'speaking' && ui.spkStage === 'sentence' && ui.spkItems[ui.spkIndex]?.id === t.id) {
+                render();
+              }
+            }).catch(() => {});
+          }
+        }, 0);
+      }
+    }
     return `
       <div class="question-card" style="max-width:820px; margin:0 auto;">
         <div class="question-meta">
@@ -2987,7 +3026,8 @@
           <div style="font-size:0.84rem; color:var(--text-muted); margin-bottom:var(--space-2);">Nghe giọng chuẩn từ điển (US / UK) rồi bật Mic đọc theo:</div>
           <h2 style="font-size:${isWordStage ? '2rem' : '1.3rem'}; margin:0; overflow-wrap:anywhere;">${esc(targetText)}</h2>
           ${renderDualIpaRows(spkDualTarget, { centered: true, compact: !isWordStage })}
-          <div class="vocab-meaning" style="margin-top:6px;">${esc(t.meaning)}</div>
+          <div class="vocab-meaning" style="margin-top:6px;">${isWordStage ? esc(t.meaning) : `<strong>${esc(t.word)}:</strong> ${esc(t.meaning)}`}</div>
+          ${sentenceViHtml}
 
           <div class="fc-mic-row" style="margin-top:var(--space-4); flex-wrap:wrap;">
             <button class="mic-btn" type="button" data-action="speak-slow" data-text="${esc(targetText)}" ${isWordStage ? `data-pos="${esc(t.pos)}" data-ipa="${esc(t.ipa)}"` : ''}>Nghe chậm (0.75x)</button>
@@ -3125,11 +3165,11 @@
         ` : ''}
 
         ${ui.customSpkResolved && !ui.customSpkResult ? `
-          <div style="margin-top:var(--space-4);">
+          <div id="studio-ipa-breakdown" style="margin-top:var(--space-4);">
             <div style="font-size:0.84rem; color:var(--text-muted);">Bấm vào bất kỳ âm vị IPA nào bên dưới để xem hướng dẫn đặt lưỡi &amp; khẩu hình chuẩn:</div>
             ${renderIpaBreakdownCards(ui.customSpkResolved, null)}
           </div>
-        ` : ''}
+        ` : '<div id="studio-ipa-breakdown"></div>'}
 
         ${ui.customSpkResult ? renderDetailedSpeakingReport(ui.customSpkResult, ui.customSpkText, { resolvedWords: ui.customSpkResolved }) : ''}
       </section>
@@ -3393,7 +3433,7 @@
       if (ui.aioFlipped) setTimeout(() => ensureCardExamples(w), 0);
       inner = `
         <div class="fc-flip-scene">
-          <div id="aio-flip-card" class="flashcard fc-flip-card ${ui.aioFlipped ? 'is-flipped' : ''}" data-action="aio-flip" tabindex="0" role="button" aria-pressed="${ui.aioFlipped}">
+          <div id="aio-flip-card" class="flashcard fc-flip-card ${ui.aioFlipped ? 'is-flipped' : ''}" data-action="aio-flip" tabindex="0" role="region" aria-label="Thẻ Flashcard All-in-One — nhấp vào nền thẻ hoặc nhấn Space để lật">
             <div class="fc-face fc-face-front">
               <div class="fc-word-wrap">
                 <h2 class="fc-word">${esc(w.word)} <span class="fc-pos">(${esc(w.pos)})</span></h2>
@@ -3957,18 +3997,18 @@
                       </p>
                     ` : ''}
                     ${(d.synonyms && d.synonyms.length) ? `
-                      <div class="dict-rel-row">
+                      <div class="dict-rel-row dict-chip-row">
                         <span class="mini-label">Đồng nghĩa:</span>
-                        ${d.synonyms.map(syn => `<button class="fc-family-chip" type="button" data-action="lookup-in-dict" data-query="${esc(syn)}">${esc(syn)}</button>`).join('')}
+                        ${d.synonyms.map(syn => `<button class="fc-family-chip" type="button" data-action="lookup-in-dict" data-query="${esc(syn)}">${esc(syn)}</button>`).join(' ')}
                       </div>
                     ` : ''}
                   </li>
                 `).join('')}
               </ol>
               ${((m.synonyms && m.synonyms.length) || (m.antonyms && m.antonyms.length)) ? `
-                <div class="dict-rel-row">
-                  ${m.synonyms?.length ? `<span class="mini-label">Đồng nghĩa:</span>${m.synonyms.map(syn => `<button class="fc-family-chip" type="button" data-action="lookup-in-dict" data-query="${esc(syn)}">${esc(syn)}</button>`).join('')}` : ''}
-                  ${m.antonyms?.length ? `<span class="mini-label">Trái nghĩa:</span>${m.antonyms.map(ant => `<button class="fc-family-chip" type="button" data-action="lookup-in-dict" data-query="${esc(ant)}">${esc(ant)}</button>`).join('')}` : ''}
+                <div class="dict-rel-row dict-chip-row">
+                  ${m.synonyms?.length ? `<span class="mini-label">Đồng nghĩa:</span> ${m.synonyms.map(syn => `<button class="fc-family-chip" type="button" data-action="lookup-in-dict" data-query="${esc(syn)}">${esc(syn)}</button>`).join(' ')}` : ''}
+                  ${m.antonyms?.length ? `<span class="mini-label">Trái nghĩa:</span> ${m.antonyms.map(ant => `<button class="fc-family-chip" type="button" data-action="lookup-in-dict" data-query="${esc(ant)}">${esc(ant)}</button>`).join(' ')}` : ''}
                 </div>
               ` : ''}
             </section>
@@ -4007,13 +4047,16 @@
       const isOffline = res.status === 'offline-miss';
       const sugList = res.toeicSuggestions || [];
       const spellList = res.spellSuggestions || [];
+      const hasAnySuggest = spellList.length > 0 || sugList.length > 0;
       const hideTtsForVi = isVietnameseText(res.query) || Boolean(res.isVietnameseQuery);
       resultHtml = `
         <div class="empty-state">
           <h2>${isOffline ? `Chưa có từ “${esc(res.query)}” trong bộ nhớ đệm ngoại tuyến` : `Không tìm thấy từ “${esc(res.query)}”`}</h2>
           <p>${isOffline
             ? 'Bạn đang ngoại tuyến hoặc chưa kết nối được API từ điển. Khi có mạng, hệ thống sẽ tra từ điển đầy đủ và tự lưu cache để dùng ngoại tuyến lần sau.'
-            : 'Kiểm tra lại chính tả tiếng Anh hoặc chọn một từ gợi ý gần đúng bên dưới.'}</p>
+            : (hasAnySuggest
+              ? 'Kiểm tra lại chính tả tiếng Anh hoặc chọn một từ gợi ý gần đúng bên dưới.'
+              : 'Không tìm thấy từ khớp chính xác. Hãy kiểm tra lại chính tả tiếng Anh hoặc thử tra một từ gốc ngắn hơn.')}</p>
           ${spellList.length ? `
             <div class="spell-suggest-bar" style="justify-content:center; margin-bottom:var(--space-3);">
               <strong>Có phải bạn muốn tìm:</strong>
@@ -4134,11 +4177,13 @@
 
   function renderTroubleDrill() {
     const troubleStats = Store.getTroubleStats ? Store.getTroubleStats() : { total: 0, dictErrors: 0, speakFails: 0, srsLapses: 0, quizErrors: 0 };
+    const troubleBackTarget = ui.troubleBackView === 'mysets' ? 'mysets' : 'home';
+    const troubleBackLabel = troubleBackTarget === 'mysets' ? 'Quay lại Bộ từ của tôi' : 'Quay lại Lộ trình';
 
     if (!ui.troubleCards.length) {
       return viewRoot.innerHTML = `
         <div style="margin-bottom:var(--space-4);">
-          <button class="btn btn-secondary btn-sm" type="button" data-action="go-view" data-target="home">${SVG.back} Quay lại Lộ trình</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-action="go-view" data-target="${troubleBackTarget}">${SVG.back} ${troubleBackLabel}</button>
         </div>
         <div class="empty-state">
           <h1>Hàng đợi Từ hay sai trống</h1>
@@ -4155,7 +4200,7 @@
       const remaining = Store.getTroubleQueue ? Store.getTroubleQueue(10).length : 0;
       return viewRoot.innerHTML = `
         <div style="margin-bottom:var(--space-4);">
-          <button class="btn btn-secondary btn-sm" type="button" data-action="go-view" data-target="home">${SVG.back} Quay lại Lộ trình</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-action="go-view" data-target="${troubleBackTarget}">${SVG.back} ${troubleBackLabel}</button>
         </div>
         <div class="empty-state">
           <h1>Hoàn thành phiên ôn cấp tốc!</h1>
@@ -4305,7 +4350,7 @@
 
     viewRoot.innerHTML = `
       <div style="margin-bottom:var(--space-4);">
-        <button class="btn btn-secondary btn-sm" type="button" data-action="go-view" data-target="home">${SVG.back} Quay lại Lộ trình</button>
+        <button class="btn btn-secondary btn-sm" type="button" data-action="go-view" data-target="${troubleBackTarget}">${SVG.back} ${troubleBackLabel}</button>
       </div>
 
       <header class="page-header">
@@ -4458,7 +4503,7 @@
           <button class="filter-pill ${ui.pairsFilter === 'confusable' ? 'is-active' : ''}" type="button" aria-pressed="${ui.pairsFilter === 'confusable'}" data-action="pairs-filter" data-val="confusable">Từ dễ nhầm (${confusable.length})</button>
           <button class="filter-pill ${ui.pairsFilter === 'paraphrase' ? 'is-active' : ''}" type="button" aria-pressed="${ui.pairsFilter === 'paraphrase'}" data-action="pairs-filter" data-val="paraphrase">Đồng nghĩa / Paraphrase (${paraphrase.length})</button>
         </div>
-        ${ui.pairsTab === 'compare' ? `<input id="pairs-search-input" class="input" type="search" value="${esc(ui.pairsSearch)}" placeholder="Tìm nhanh cặp từ (VD: affect, schedule, hủy)..." aria-label="Tìm cặp từ dễ nhầm hoặc paraphrase" style="flex: 1 1 240px;" />` : ''}
+        ${ui.pairsTab === 'compare' ? `<input id="pairs-search-input" class="input" type="search" value="${esc(ui.pairsSearch)}" placeholder="Tìm nhanh cặp từ (VD: affect, ensure, bảo hiểm)..." aria-label="Tìm cặp từ dễ nhầm hoặc paraphrase" style="flex: 1 1 240px;" />` : ''}
       </div>
     `;
 
@@ -4523,9 +4568,11 @@
       }
     }
 
+    const pairsBackTarget = ui.pairsBackView === 'mysets' ? 'mysets' : 'home';
+    const pairsBackLabel = pairsBackTarget === 'mysets' ? 'Quay lại Bộ từ của tôi' : 'Quay lại Lộ trình';
     viewRoot.innerHTML = `
       <div style="margin-bottom:var(--space-4);">
-        <button class="btn btn-secondary btn-sm" type="button" data-action="go-view" data-target="home">${SVG.back} Quay lại Lộ trình</button>
+        <button class="btn btn-secondary btn-sm" type="button" data-action="go-view" data-target="${pairsBackTarget}">${SVG.back} ${pairsBackLabel}</button>
       </div>
 
       <header class="page-header">
@@ -4571,6 +4618,11 @@
         <button class="set-card" type="button" data-action="open-set" data-set="virtual-weak">
           <div class="set-card-top"><span class="badge badge-danger">Cần ưu tiên</span><span class="badge badge-neutral">${stats.troubleCount} từ</span></div>
           <div><h2 class="set-title">Từ hay sai</h2><div class="set-title-en">Trouble / Weak Words</div></div>
+        </button>
+
+        <button class="set-card" type="button" data-action="go-view" data-target="pairs">
+          <div class="set-card-top"><span class="badge badge-primary">Luyện bẫy TOEIC</span><span class="badge badge-neutral">Pairs Lab</span></div>
+          <div><h2 class="set-title">Cặp từ dễ nhầm &amp; Paraphrase</h2><div class="set-title-en">Confusable &amp; Synonym Pairs</div></div>
         </button>
 
         <button class="set-card" type="button" data-action="open-set" data-set="saved-dict-words">
@@ -4622,10 +4674,15 @@
 
     let bodyHtml = '';
     if (!summaries.length) {
+      const todayPending = typeof Store.getSrsForecast === 'function'
+        ? (Store.getSrsForecast(1)[0]?.count || 0)
+        : 0;
       bodyHtml = `
         <div class="empty-state srs-complete-card" style="margin-bottom: var(--space-5);">
-          <h2>Chưa có từ nào đến hạn</h2>
-          <p>Học thẻ mới ở từng chủ đề và chấm 1 trong 4 mức chưa thuộc (<strong>Again / Hard / Good / Easy</strong>) để hệ thống tự xếp lịch ôn.</p>
+          <h2>Chưa có từ nào đến hạn ngay lúc này</h2>
+          <p>${todayPending > 0
+            ? `Hiện có <strong>${todayPending} thẻ</strong> sẽ đến hạn ôn lại sau vài phút/giờ nữa trong hôm nay (xem biểu đồ bên dưới).`
+            : 'Học thẻ mới ở từng chủ đề và chấm 1 trong 4 mức chưa thuộc (<strong>Again / Hard / Good / Easy</strong>) để hệ thống tự xếp lịch ôn.'}</p>
           ${renderSrsForecastChartHtml()}
           <div class="srs-complete-actions">
             <button class="btn btn-primary" type="button" data-action="go-view" data-target="home">Về Lộ trình 44 Chủ đề</button>
@@ -4725,7 +4782,7 @@
 
         <section class="card">
           <h2>Chấm phát âm AI</h2>
-          <label class="settings-toggle-row" style="margin-bottom:var(--space-3);">
+          <label class="settings-toggle-row settings-checkbox-label" style="margin-bottom:var(--space-3);">
             <input id="use-browser-phoneme-toggle" type="checkbox" ${s.useBrowserPhonemeModel !== false ? 'checked' : ''} />
             <div>
               <strong>ONNX trên trình duyệt</strong>
@@ -5479,6 +5536,7 @@
       return;
     }
     if (act === 'fc-restart') {
+      clearAudioStatus();
       if (ui.view === 'srs') initGlobalSRS();
       else {
         const setObj = Store.getSetById(ui.activeSetId);
@@ -5492,6 +5550,7 @@
 
     // Context & Phrase Practice
     if (act === 'ctx-tab') {
+      clearAudioStatus();
       const setObj = Store.getSetById(ui.activeSetId);
       if (setObj) initContextSession(getLearningWordsForSet(setObj), btn.dataset.tab, false, setObj.words);
       render();
@@ -5539,6 +5598,7 @@
       return;
     }
     if (act === 'ctx-restart') {
+      clearAudioStatus();
       const setObj = Store.getSetById(ui.activeSetId);
       if (setObj) initContextSession(getLearningWordsForSet(setObj), ui.ctxTab, ui.ctxGlobalFallback, setObj.words);
       render();
@@ -5551,6 +5611,7 @@
       return;
     }
     if (act === 'match-restart') {
+      clearAudioStatus();
       const setObj = Store.getSetById(ui.activeSetId);
       if (setObj) initMatchGame(getLearningWordsForSet(setObj));
       render();
@@ -5589,6 +5650,7 @@
       return;
     }
     if (act === 'learn-restart') {
+      clearAudioStatus();
       const setObj = Store.getSetById(ui.activeSetId);
       if (setObj) {
         startLearnSession(getLearningWordsForSet(setObj), setObj.words);
@@ -5721,12 +5783,14 @@
 
     // Confusable & Paraphrase Pairs Lab
     if (act === 'pairs-tab') {
+      clearAudioStatus();
       ui.pairsTab = btn.dataset.tab;
       if (ui.pairsTab === 'quiz' && !ui.pairsQuizItems.length) initPairsQuiz();
       render();
       return;
     }
     if (act === 'pairs-filter') {
+      clearAudioStatus();
       initPairsQuiz(btn.dataset.val);
       render();
       return;
@@ -5753,6 +5817,7 @@
       return;
     }
     if (act === 'pairs-quiz-restart') {
+      clearAudioStatus();
       initPairsQuiz();
       render();
       return;
@@ -5763,7 +5828,8 @@
       e.stopPropagation();
       const sym = btn.dataset.sym;
       const cardId = btn.dataset.cardId || '';
-      if (ui.spkTipPhoneme === sym && ui.spkTipCardId === cardId) {
+      const opening = !(ui.spkTipPhoneme === sym && ui.spkTipCardId === cardId);
+      if (!opening) {
         ui.spkTipPhoneme = null;
         ui.spkTipCardId = '';
       } else {
@@ -5771,6 +5837,14 @@
         ui.spkTipCardId = cardId;
       }
       render();
+      if (opening) {
+        requestAnimationFrame(() => {
+          const panel = document.getElementById('spk-tip-panel');
+          if (panel && typeof panel.scrollIntoView === 'function') {
+            panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+        });
+      }
       return;
     }
     if (act === 'close-phoneme-tip') {
@@ -6079,7 +6153,6 @@
       const aioEl = document.getElementById('aio-flip-card');
       if (aioEl) {
         aioEl.classList.toggle('is-flipped', ui.aioFlipped);
-        aioEl.setAttribute('aria-pressed', String(ui.aioFlipped));
         if (ui.aioFlipped && ui.aioCurrentWord) ensureCardExamples(ui.aioCurrentWord);
       } else {
         render();
@@ -6499,6 +6572,30 @@
       }
     } else if (e.target.id === 'custom-spk-input') {
       ui.customSpkText = e.target.value;
+      clearTimeout(ui._customSpkDebounce);
+      const snapshotText = ui.customSpkText.trim();
+      if (snapshotText) {
+        ui._customSpkDebounce = setTimeout(async () => {
+          if (ui.view !== 'speaking-studio' || ui.customSpkText.trim() !== snapshotText) return;
+          try {
+            const resolved = await AI.resolvePhraseIPA(snapshotText, '', { allowApiLookup: false });
+            if (ui.view !== 'speaking-studio' || ui.customSpkText.trim() !== snapshotText) return;
+            ui.customSpkResolved = resolved;
+            ui.customSpkResult = null;
+            const dualSlot = document.getElementById('studio-dual-ipa');
+            if (dualSlot) {
+              const joined = Array.isArray(resolved) && resolved.length
+                ? `/${resolved.map(w => String(w.ipa || '').replace(/^\/+|\/+$/g, '').trim()).filter(Boolean).join(' ')}/`
+                : '';
+              dualSlot.innerHTML = renderDualIpaRows({ word: snapshotText, ipaUS: joined }, { compact: true });
+            }
+            const bdSlot = document.getElementById('studio-ipa-breakdown');
+            if (bdSlot && Array.isArray(resolved) && resolved.length) {
+              bdSlot.innerHTML = `<div style="font-size:0.84rem; color:var(--text-muted);">Bấm vào bất kỳ âm vị IPA nào bên dưới để xem hướng dẫn đặt lưỡi &amp; khẩu hình chuẩn:</div>${renderIpaBreakdownCards(resolved, null)}`;
+            }
+          } catch (_) {}
+        }, 600);
+      }
     }
   });
 

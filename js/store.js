@@ -958,6 +958,22 @@ window.ToeicStore = (function () {
     return commitCustomSet(`${String(parsed.t).trim()} (Chia sẻ)`, rows);
   }
 
+  function inferCustomWordPos(word) {
+    const clean = String(word || '').trim().toLowerCase();
+    if (!clean) return 'n';
+    const catalog = window.TOEIC_VOCAB || [];
+    for (let i = 0; i < catalog.length; i++) {
+      if (catalog[i] && String(catalog[i].word || '').trim().toLowerCase() === clean && catalog[i].pos) {
+        return catalog[i].pos;
+      }
+    }
+    if (/(?:ate|ize|ise|ify|ite)$/.test(clean) && !/(?:certificate|candidate|estate|climate|private|template|rate|date|state|site)$/.test(clean)) return 'v';
+    if (/(?:tion|sion|ment|ness|ity|ance|ence|ancy|ency|ship|ism)$/.test(clean)) return 'n';
+    if (/(?:ous|ful|less|ive|able|ible|al|ic)$/.test(clean) && !/(?:manual|proposal|approval|arrival|renewal|rental|schedule|material|journal)$/.test(clean)) return 'adj';
+    if (/ly$/.test(clean) && clean.length > 4) return 'adv';
+    return 'n';
+  }
+
   function addCustomSet(title, rawLines) {
     const cleanTitle = String(title || '').trim();
     if (!cleanTitle) throw new Error('Vui lòng nhập tên bộ từ.');
@@ -968,7 +984,7 @@ window.ToeicStore = (function () {
       let parts = line.includes('|') ? line.split('|').map(s => s.trim()) : line.split(/\s+[-–:]\s+/).map(s => s.trim());
       if (parts.length < 2 || !parts[0] || !parts[parts.length - 1]) return;
       const word = parts[0];
-      let pos = 'n';
+      let pos = inferCustomWordPos(word);
       let ipa = '';
       let meaning = parts[parts.length - 1];
       if (parts.length === 3) {

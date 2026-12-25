@@ -1121,7 +1121,7 @@ window.ToeicTTS = (function () {
         : verifiedVariants.length > 0;
 
     const conflict = isConflictingHeteronym(rawWord, opts.ipa, opts.pos);
-    const accentTag = requestedAccent === 'en-GB' ? 'UK (en-GB)' : requestedAccent === 'en-US' ? 'US (en-US)' : 'US/UK';
+    const accentTag = requestedAccent === 'en-GB' ? 'UK' : requestedAccent === 'en-US' ? 'US' : 'US/UK';
     let warningReason = '';
     if (!verifiedHuman) {
       warningReason = conflict
@@ -1542,7 +1542,7 @@ window.ToeicTTS = (function () {
     }
 
     // Determine descriptive Vietnamese warning whenever verifiedHuman === false
-    const accentLabel = accent === 'en-GB' ? 'UK (en-GB)' : 'US (en-US)';
+    const accentLabel = accent === 'en-GB' ? 'UK' : 'US';
     let warningReason = '';
     if (opts.forceTTS) {
       warningReason = `Giọng máy AI/TTS — Đang dùng chế độ đọc tổng hợp (${accentLabel})`;
