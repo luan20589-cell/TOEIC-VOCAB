@@ -206,6 +206,10 @@ window.ToeicDictionary = (function () {
       .toLowerCase();
   }
 
+  function hasStrictVietnameseChars(q) {
+    return /[ăđơưạảãấầẩẫậắằẳẵặẹẻẽếềểễệỉĩọỏõốồổỗộớờởỡợụủũứừửữựỳỷỹỵ]/i.test(String(q || ''));
+  }
+
   function isVietnameseQuery(q) {
     const s = String(q || '').trim();
     if (!s) return false;
@@ -858,7 +862,7 @@ window.ToeicDictionary = (function () {
     const toeicMatch = findToeicMatch(normQuery);
     const toeicSuggestions = searchLocal(normQuery, 12);
     const viQuery = isVietnameseQuery(normQuery);
-    if (viQuery && !toeicMatch) {
+    if (viQuery && !toeicMatch && (hasStrictVietnameseChars(normQuery) || toeicSuggestions.length > 0)) {
       return {
         status: 'not-found',
         query: normQuery,
@@ -1163,6 +1167,7 @@ window.ToeicDictionary = (function () {
     lookup,
     searchLocal,
     isVietnameseQuery,
+    hasStrictVietnameseChars,
     findSpellSuggestions,
     getCachedWordExamples,
     getWordExamplesWithVi,

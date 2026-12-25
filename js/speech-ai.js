@@ -2930,7 +2930,8 @@ Return ONLY valid JSON with this exact schema:
 
   async function evaluateSentenceWithAI(sentence, wordItem) {
     const apiKey = window.ToeicStore?.getState().settings.geminiApiKey?.trim();
-    if (apiKey) {
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (apiKey && isOnline) {
       const prompt = `You are a strict English TOEIC grammar checker.
 Target TOEIC word: "${wordItem.word}" (${wordItem.pos}) - Vietnamese meaning: "${wordItem.meaning}".
 Learner's sentence: "${sentence}"

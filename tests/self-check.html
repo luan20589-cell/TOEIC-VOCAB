@@ -16,17 +16,17 @@
   <div id="results">Đang chạy kiểm tra...</div>
 
   <!-- TOEIC VOCAB Static Modules (strict SPEC.md load order) -->
-  <script src="../js/vocab-sets-1.js?v=20261225k"></script>
-  <script src="../js/vocab-sets-2.js?v=20261225k"></script>
-  <script src="../js/vocab-sets-3.js?v=20261225k"></script>
-  <script src="../js/vocab-sets-4.js?v=20261225k"></script>
-  <script src="../js/data-vocab.js?v=20261225k"></script>
-  <script src="../js/vocab-enrichment.js?v=20261225k"></script>
-  <script src="../js/store.js?v=20261225k"></script>
-  <script src="../js/sync.js?v=20261225k"></script>
-  <script src="../js/tts.js?v=20261225k"></script>
-  <script src="../js/dictionary.js?v=20261225k"></script>
-  <script src="../js/speech-ai.js?v=20261225k"></script>
+  <script src="../js/vocab-sets-1.js?v=20261225l"></script>
+  <script src="../js/vocab-sets-2.js?v=20261225l"></script>
+  <script src="../js/vocab-sets-3.js?v=20261225l"></script>
+  <script src="../js/vocab-sets-4.js?v=20261225l"></script>
+  <script src="../js/data-vocab.js?v=20261225l"></script>
+  <script src="../js/vocab-enrichment.js?v=20261225l"></script>
+  <script src="../js/store.js?v=20261225l"></script>
+  <script src="../js/sync.js?v=20261225l"></script>
+  <script src="../js/tts.js?v=20261225l"></script>
+  <script src="../js/dictionary.js?v=20261225l"></script>
+  <script src="../js/speech-ai.js?v=20261225l"></script>
   <script>
     (async function () {
       const log = [];
@@ -134,7 +134,7 @@
           customSets: [{ id: 'custom-mig', title: 'Migrated', isCustom: true, count: 1, words: [vocab[0]] }],
           settings: { theme: 'light', ttsRate: 1.0, ttsAccent: 'en-GB', showTactics: true }
         }));
-        await reloadScript('../js/store.js?v=20261225k');
+        await reloadScript('../js/store.js?v=20261225l');
         const migratedState = window.ToeicStore.getState();
         const migratedRaw = JSON.parse(localStorage.getItem('toeic_vocab_v1') || '{}');
         assert('R1/M2: Cold-start migration from legacy key -> toeic_vocab_v1 preserves SRS/XP/customSets, strips R&L, removes legacy key',
@@ -151,7 +151,7 @@
         // Corrupt legacy JSON must NOT wipe legacy storage key
         localStorage.removeItem('toeic_vocab_v1');
         localStorage.setItem(LEGACY_STORAGE_KEY, '{CORRUPT_LEGACY_JSON');
-        await reloadScript('../js/store.js?v=20261225k');
+        await reloadScript('../js/store.js?v=20261225l');
         assert('R1/M2: Corrupt legacy JSON preserves legacy key intact without throwing',
           localStorage.getItem(LEGACY_STORAGE_KEY) === '{CORRUPT_LEGACY_JSON' &&
           typeof window.ToeicStore.getState().xp === 'number');
@@ -1915,6 +1915,51 @@
           audioCountBeforeClear === 1 &&
           audioCountAfterClear === 0 &&
           localStorage.getItem('toeic_dict_audio_cache_v2') === null);
+
+        // 18k. Accented English loanwords (café, Résumé) are NOT misclassified as Vietnamese-only queries
+        window.ToeicDictionary._setProvidersForTest({
+          isOnline: () => true,
+          fetch: async url => {
+            if (String(url).includes('api.dictionaryapi.dev')) {
+              return new Response(JSON.stringify([{
+                word: 'café',
+                phonetic: '/kæˈfeɪ/',
+                meanings: [{ partOfSpeech: 'noun', definitions: [{ definition: 'A small restaurant selling light meals and drinks.' }] }]
+              }]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            return new Response('{}', { status: 404 });
+          },
+          lookupAudio: async () => null
+        });
+        const cafeRes18k = await window.ToeicDictionary.lookup('café', { skipCache: true });
+        const resumeRes18k = await window.ToeicDictionary.lookup('Résumé', { skipCache: true });
+        window.ToeicDictionary._setProvidersForTest(null);
+        assert('18k Accented Loanwords: café resolves via English dict API and Résumé matches TOEIC catalog',
+          cafeRes18k && !cafeRes18k.isVietnameseQuery && cafeRes18k.word === 'café' &&
+          resumeRes18k && resumeRes18k.toeicMatch && String(resumeRes18k.toeicMatch.word).toLowerCase() === 'résumé');
+
+        // 18l. UK IPA is NOT double-converted when ipaAccent === 'en-GB' (carbon /ˈkɑː.bən/ stays /ˈkɑː.bən/)
+        const ukStatus18l = await window.ToeicTTS.speak('carbon', {
+          accent: 'en-GB',
+          ipa: '/ˈkɑː.bən/',
+          ipaAccent: 'en-GB',
+          forceTTS: true
+        });
+        assert('18l UK IPA No Double Conversion: carbon /ˈkɑː.bən/ with ipaAccent en-GB stays /ˈkɑː.bən/',
+          ukStatus18l && ukStatus18l.ipa === '/ˈkɑː.bən/');
+
+        // 18m. Same-ms resetAll() + importJson() keeps updatedAt > resetAt & restored deleted customSet survives mergeStates
+        window.ToeicStore.resetAll();
+        const created18m = window.ToeicStore.addCustomSet('Restore Test Set', 'Stipulate | Quy định');
+        const backupBeforeDel18m = window.ToeicStore.exportJson();
+        window.ToeicStore.deleteCustomSet(created18m.id);
+        const remoteWithTombstone18m = JSON.parse(window.ToeicStore.exportJson());
+        window.ToeicStore.resetAll();
+        const restored18m = window.ToeicStore.importJson(backupBeforeDel18m);
+        const merged18m = window.ToeicSync.mergeStates(restored18m, remoteWithTombstone18m);
+        assert('18m Monotonic Reset & Deleted Set Restore: importJson beats resetAt & deleted customSet survives mergeStates',
+          restored18m.updatedAt > restored18m.resetAt &&
+          merged18m.customSets.some(s => s && s.id === created18m.id));
       } finally {
         Storage.prototype.setItem = origSetItem;
         window.fetch = origFetch;
@@ -1950,7 +1995,7 @@
         if (vocabStateBackup === null) localStorage.removeItem('toeic_vocab_v1');
 
         window.ToeicDictionary = origDictRef;
-        await reloadScript('../js/dictionary.js?v=20261225k');
+        await reloadScript('../js/dictionary.js?v=20261225l');
       }
 
       const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

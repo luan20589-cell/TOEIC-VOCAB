@@ -223,9 +223,13 @@ window.ToeicStore = (function () {
     return defaultState();
   }
 
+  function monotonicNow() {
+    return Math.max(Date.now(), (Number(state.resetAt) || 0) + 1);
+  }
+
   function save(opts) {
     const silent = Boolean(opts && opts.silent);
-    if (!silent) state.updatedAt = Date.now();
+    if (!silent) state.updatedAt = Math.max(Date.now(), Number(state.updatedAt) || 0);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       if (!silent) {
@@ -289,7 +293,7 @@ window.ToeicStore = (function () {
         normReason === 'quiz' || normReason === 'match' || normReason === 'context' || normReason === 'grammar' ? 1 : 0
       ),
       streakCorrect: 0,
-      lastAt: Date.now()
+      lastAt: monotonicNow()
     };
 
     state.trouble[id] = entry;
@@ -312,12 +316,12 @@ window.ToeicStore = (function () {
 
     entry.streakCorrect = (entry.streakCorrect || 0) + 1;
     entry.score = (Number(entry.score) || 1) - 1;
-    entry.lastAt = Date.now();
+    entry.lastAt = monotonicNow();
 
     if (forceGraduate || entry.streakCorrect >= 2 || entry.score <= 0) {
       delete state.trouble[id];
       if (!isPlainObject(state.troubleResolvedAt)) state.troubleResolvedAt = {};
-      state.troubleResolvedAt[id] = Date.now();
+      state.troubleResolvedAt[id] = monotonicNow();
       save();
       return { graduated: true };
     }
@@ -705,7 +709,7 @@ window.ToeicStore = (function () {
         date: today,
         goal,
         wordIds,
-        createdAt: Date.now()
+        createdAt: monotonicNow()
       };
       save();
     }
@@ -754,7 +758,7 @@ window.ToeicStore = (function () {
         date: today,
         goal,
         wordIds: nextIds,
-        createdAt: Date.now()
+        createdAt: monotonicNow()
       };
       save();
     }
@@ -776,7 +780,7 @@ window.ToeicStore = (function () {
 
   // 5-level SM-2 SRS: 'again' | 'hard' | 'good' | 'easy' (learning) + 'mastered' (graduated out of SRS)
   function reviewVocab(wordId, quality, opts = {}) {
-    const now = Date.now();
+    const now = monotonicNow();
     const prev = state.vocab[wordId] || {
       reps: 0,
       interval: 0,
@@ -823,14 +827,14 @@ window.ToeicStore = (function () {
       reps: 0, interval: 0, ease: 2.5, dueAt: 0, status: 'new', wrongCount: 0, favorite: false
     };
     prev.favorite = !prev.favorite;
-    prev.updatedAt = Date.now();
+    prev.updatedAt = monotonicNow();
     state.vocab[wordId] = prev;
     save();
     return prev.favorite;
   }
 
   function toggleMastered(wordId) {
-    const now = Date.now();
+    const now = monotonicNow();
     const prev = state.vocab[wordId] || {
       reps: 0, interval: 0, ease: 2.5, dueAt: 0, status: 'new', wrongCount: 0, favorite: false
     };
@@ -874,7 +878,7 @@ window.ToeicStore = (function () {
       };
       const next = Object.assign({}, prev, {
         wrongCount: (Number(prev.wrongCount) || 0) + 1,
-        updatedAt: Date.now()
+        updatedAt: monotonicNow()
       });
       state.vocab[id] = next;
       recordTrouble(id, reason || 'quiz');
@@ -1001,7 +1005,12 @@ window.ToeicStore = (function () {
   }
 
   function commitCustomSet(cleanTitle, rows) {
-    const setId = `custom-${Date.now()}`;
+    const nowTs = monotonicNow();
+    let setId = `custom-${nowTs}`;
+    let suffix = 1;
+    while ((state.customSets || []).some(s => s && s.id === setId)) {
+      setId = `custom-${nowTs}-${suffix++}`;
+    }
     const words = [];
     rows.forEach((row, idx) => {
       const { word, pos, ipa, meaning } = row;
@@ -1030,7 +1039,6 @@ window.ToeicStore = (function () {
       throw new Error('Không tìm thấy dòng hợp lệ. Hãy nhập theo dạng: Từ tiếng Anh | Nghĩa tiếng Việt');
     }
 
-    const nowTs = Date.now();
     const newSet = {
       id: setId,
       title: cleanTitle,
@@ -1055,7 +1063,8 @@ window.ToeicStore = (function () {
     state.customSets = (state.customSets || []).filter(s => s.id !== setId);
     if (removedSet) {
       if (!isPlainObject(state.deletedCustomSetIds)) state.deletedCustomSetIds = {};
-      state.deletedCustomSetIds[setId] = Date.now();
+      state.deletedCustomSetIds[setId] = monotonicNow();
+      if (isPlainObject(state.dailyBatches)) delete state.dailyBatches[setId];
     }
     if (removedSet && Array.isArray(removedSet.words) && isPlainObject(state.trouble)) {
       removedSet.words.forEach(w => {
@@ -1197,7 +1206,7 @@ window.ToeicStore = (function () {
       meaning,
       example,
       spokenText: wordText,
-      savedAt: Date.now()
+      savedAt: monotonicNow()
     };
   }
 
@@ -1224,7 +1233,7 @@ window.ToeicStore = (function () {
     if (isPlainObject(state.dailyBatches) && state.dailyBatches[SAVED_DICT_SET_ID] && state.dailyBatches[SAVED_DICT_SET_ID].date === today && Array.isArray(state.dailyBatches[SAVED_DICT_SET_ID].wordIds)) {
       if (!state.dailyBatches[SAVED_DICT_SET_ID].wordIds.includes(wordItem.id)) {
         state.dailyBatches[SAVED_DICT_SET_ID].wordIds.unshift(wordItem.id);
-        state.dailyBatches[SAVED_DICT_SET_ID].createdAt = Date.now();
+        state.dailyBatches[SAVED_DICT_SET_ID].createdAt = monotonicNow();
       }
     }
     save();
@@ -1245,7 +1254,7 @@ window.ToeicStore = (function () {
 
     setObj.count = setObj.words.length;
     if (!isPlainObject(state.deletedSavedDictWords)) state.deletedSavedDictWords = {};
-    state.deletedSavedDictWords[targetId] = Date.now();
+    state.deletedSavedDictWords[targetId] = monotonicNow();
     if (isPlainObject(state.trouble)) {
       delete state.trouble[targetId];
     }
@@ -1442,41 +1451,39 @@ window.ToeicStore = (function () {
     const now = Math.max(Date.now(), floorTs + 1);
     state.resetAt = floorTs;
 
-    if (floorTs > 0) {
-      if (isPlainObject(state.vocab)) {
-        Object.keys(state.vocab).forEach(id => {
-          const rec = state.vocab[id];
-          if (rec && (Number(rec.updatedAt) || 0) <= floorTs) rec.updatedAt = now;
-        });
-      }
-      if (isPlainObject(state.trouble)) {
-        Object.keys(state.trouble).forEach(id => {
-          const rec = state.trouble[id];
-          if (rec && (Number(rec.lastAt) || 0) <= floorTs) rec.lastAt = now;
-          if (isPlainObject(state.troubleResolvedAt)) delete state.troubleResolvedAt[id];
-        });
-      }
-      if (Array.isArray(state.customSets)) {
-        state.customSets.forEach(s => {
-          if (!s || !s.id) return;
-          if (s.id === SAVED_DICT_SET_ID) {
-            (s.words || []).forEach(w => {
-              if (!w || !w.id) return;
-              if ((Number(w.savedAt) || 0) <= floorTs) w.savedAt = now;
-              if (isPlainObject(state.deletedSavedDictWords)) delete state.deletedSavedDictWords[w.id];
-            });
-          } else {
-            if ((Number(s.updatedAt || s.createdAt) || 0) <= floorTs) s.updatedAt = now;
-            if (isPlainObject(state.deletedCustomSetIds)) delete state.deletedCustomSetIds[s.id];
-          }
-        });
-      }
-      if (isPlainObject(state.dailyBatches)) {
-        Object.keys(state.dailyBatches).forEach(sid => {
-          const b = state.dailyBatches[sid];
-          if (b && (Number(b.createdAt) || 0) <= floorTs) b.createdAt = now;
-        });
-      }
+    if (isPlainObject(state.vocab)) {
+      Object.keys(state.vocab).forEach(id => {
+        const rec = state.vocab[id];
+        if (rec && (Number(rec.updatedAt) || 0) < now) rec.updatedAt = now;
+      });
+    }
+    if (isPlainObject(state.trouble)) {
+      Object.keys(state.trouble).forEach(id => {
+        const rec = state.trouble[id];
+        if (rec && (Number(rec.lastAt) || 0) < now) rec.lastAt = now;
+        if (isPlainObject(state.troubleResolvedAt)) delete state.troubleResolvedAt[id];
+      });
+    }
+    if (Array.isArray(state.customSets)) {
+      state.customSets.forEach(s => {
+        if (!s || !s.id) return;
+        if (s.id === SAVED_DICT_SET_ID) {
+          (s.words || []).forEach(w => {
+            if (!w || !w.id) return;
+            if ((Number(w.savedAt) || 0) < now) w.savedAt = now;
+            if (isPlainObject(state.deletedSavedDictWords)) delete state.deletedSavedDictWords[w.id];
+          });
+        } else {
+          if ((Number(s.updatedAt || s.createdAt) || 0) < now) s.updatedAt = now;
+          if (isPlainObject(state.deletedCustomSetIds)) delete state.deletedCustomSetIds[s.id];
+        }
+      });
+    }
+    if (isPlainObject(state.dailyBatches)) {
+      Object.keys(state.dailyBatches).forEach(sid => {
+        const b = state.dailyBatches[sid];
+        if (b && (Number(b.createdAt) || 0) < now) b.createdAt = now;
+      });
     }
 
     if (!state.settings.geminiApiKey && existingKey) {
@@ -1490,7 +1497,7 @@ window.ToeicStore = (function () {
   function resetAll() {
     const keepKey = state.settings.geminiApiKey;
     const keepTheme = state.settings.theme;
-    const now = Date.now();
+    const now = Math.max(Date.now(), Number(state.updatedAt) || 0);
     state = defaultState();
     state.settings.geminiApiKey = keepKey;
     state.settings.theme = keepTheme;

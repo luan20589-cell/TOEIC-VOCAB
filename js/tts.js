@@ -1379,7 +1379,12 @@ window.ToeicTTS = (function () {
     const rate = opts.rate || settings.ttsRate || 1.0;
     const rawText = String(text || '').trim();
     const targetIpaRaw = resolveTargetIPA(rawText, opts.pos, opts.ipa);
-    const targetIpa = (accent === 'en-GB' && targetIpaRaw && window.ToeicIPA && typeof window.ToeicIPA.usIpaToUk === 'function' && !window.ToeicIPA.isLikelyUkIpa(targetIpaRaw))
+    const isAlreadyUkIpa = opts.ipaAccent === 'en-GB' || Boolean(
+      targetIpaRaw && Array.isArray(window.TOEIC_VOCAB) && window.TOEIC_VOCAB.some(w =>
+        w && String(w.word || '').trim().toLowerCase() === rawText.toLowerCase() && w.ipaUK === targetIpaRaw
+      )
+    );
+    const targetIpa = (accent === 'en-GB' && targetIpaRaw && !isAlreadyUkIpa && window.ToeicIPA && typeof window.ToeicIPA.usIpaToUk === 'function' && !window.ToeicIPA.isLikelyUkIpa(targetIpaRaw))
       ? window.ToeicIPA.usIpaToUk(targetIpaRaw, rawText, opts.pos)
       : targetIpaRaw;
 

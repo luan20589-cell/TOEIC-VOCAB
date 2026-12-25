@@ -370,13 +370,13 @@
         <div class="dual-ipa-row">
           <span class="dual-ipa-tag is-us">US</span>
           <span class="dual-ipa-text">${esc(ipaUS)}</span>
-          <button class="dual-ipa-play" type="button" data-action="${actionAttr}" data-accent="en-US" ${wordAttr} data-url="${esc(audioUs)}" data-pos="${esc(pos)}" data-ipa="${esc(ipaUS)}" aria-label="Nghe giọng Mỹ (US) của ${esc(word)}" title="Nghe giọng Mỹ (US)">${SVG.speaker}</button>
+          <button class="dual-ipa-play" type="button" data-action="${actionAttr}" data-accent="en-US" data-ipa-accent="en-US" ${wordAttr} data-url="${esc(audioUs)}" data-pos="${esc(pos)}" data-ipa="${esc(ipaUS)}" aria-label="Nghe giọng Mỹ (US) của ${esc(word)}" title="Nghe giọng Mỹ (US)">${SVG.speaker}</button>
           ${usBadge}
         </div>
         <div class="dual-ipa-row">
           <span class="dual-ipa-tag is-uk">UK</span>
           <span class="dual-ipa-text">${esc(ipaUK)}</span>
-          <button class="dual-ipa-play" type="button" data-action="${actionAttr}" data-accent="en-GB" ${wordAttr} data-url="${esc(audioUk)}" data-pos="${esc(pos)}" data-ipa="${esc(ipaUK)}" aria-label="Nghe giọng Anh (UK) của ${esc(word)}" title="Nghe giọng Anh (UK)">${SVG.speaker}</button>
+          <button class="dual-ipa-play" type="button" data-action="${actionAttr}" data-accent="en-GB" data-ipa-accent="en-GB" ${wordAttr} data-url="${esc(audioUk)}" data-pos="${esc(pos)}" data-ipa="${esc(ipaUK)}" aria-label="Nghe giọng Anh (UK) của ${esc(word)}" title="Nghe giọng Anh (UK)">${SVG.speaker}</button>
           ${ukBadge}
         </div>
       </div>
@@ -2391,7 +2391,7 @@
         <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:var(--space-2);">
           ${tabButtons}
           ${ui.ctxTab === 'cloze' ? `
-            <button class="filter-pill ${ui.ctxClozeTyping ? 'is-active' : ''}" type="button" aria-pressed="${ui.ctxClozeTyping}" data-action="ctx-toggle-typing">
+            <button class="filter-pill ${ui.ctxClozeTyping ? 'is-active' : ''}" type="button" aria-pressed="${ui.ctxClozeTyping}" data-action="ctx-toggle-typing" ${answered ? 'disabled' : ''}>
               ${ui.ctxClozeTyping ? 'Đang bật: Tự gõ từ' : 'Chế độ: Tự gõ từ'}
             </button>
           ` : ''}
@@ -3091,7 +3091,10 @@
   async function loadCustomSpeakingIPA(text) {
     clearTimeout(ui._customSpkDebounce);
     const clean = String(text || '').trim();
-    if (!clean) return;
+    if (!clean) {
+      showToast('Hãy nhập từ hoặc câu tiếng Anh trước.');
+      return;
+    }
     const reqId = ++customSpkReqId;
     ui.customSpkText = clean;
     ui.customSpkLoadingIpa = true;
@@ -3809,21 +3812,7 @@
       return;
     }
 
-    // Vietnamese query: return local TOEIC English word matches directly, never English TTS / failed history
-    if (isVietnameseText(query)) {
-      const viMatches = findVietnameseLocalMatches(query, 18);
-      ui.fullDictLoading = false;
-      ui.fullDictResult = {
-        status: 'vi-results',
-        query,
-        isVietnameseQuery: true,
-        toeicSuggestions: viMatches
-      };
-      if (ui.view === 'dictionary') render({ scrollTop: true });
-      return;
-    }
-
-    // Exact local TOEIC word: render immediately, then silently enrich online in background
+    // Exact local TOEIC word first (handles accented English loanwords like "Résumé")
     const localExact = findWordByText(query);
     if (localExact) {
       ui.fullDictResult = buildImmediateToeicDictEntry(localExact);
@@ -3849,6 +3838,23 @@
         }).catch(() => {});
       }
       return;
+    }
+
+    // Vietnamese query: return local TOEIC English matches only when strictly Vietnamese or local matches exist
+    if (isVietnameseText(query)) {
+      const viMatches = findVietnameseLocalMatches(query, 18);
+      const isStrictVi = Boolean(Dictionary && typeof Dictionary.hasStrictVietnameseChars === 'function' && Dictionary.hasStrictVietnameseChars(query));
+      if (viMatches.length > 0 || isStrictVi) {
+        ui.fullDictLoading = false;
+        ui.fullDictResult = {
+          status: 'vi-results',
+          query,
+          isVietnameseQuery: true,
+          toeicSuggestions: viMatches
+        };
+        if (ui.view === 'dictionary') render({ scrollTop: true });
+        return;
+      }
     }
 
     ui.fullDictLoading = true;
@@ -5036,6 +5042,7 @@
         e.stopPropagation();
         await speakEntry(accentBtn.dataset.text, {
           accent: accentBtn.dataset.accent || 'en-US',
+          ipaAccent: accentBtn.dataset.ipaAccent || '',
           pos: accentBtn.dataset.pos || '',
           ipa: accentBtn.dataset.ipa || ''
         });
@@ -5068,6 +5075,15 @@
           Store.saveDictionaryWord(entry);
           showToast(`Đã lưu "${entry.word}" vào Bộ từ của tôi!`);
         }
+        if (ui.view === 'set' && ui.activeSetId === 'saved-dict-words') {
+          const savedSetObj = Store.getSetById('saved-dict-words');
+          if (savedSetObj) {
+            ui.fcWords = getOverviewWordsForSet(savedSetObj).words;
+            ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
+            ui.fcFlipped = false;
+            ui.fcMicResult = null;
+          }
+        }
         renderDictionary(dictInput.value);
         render();
         return;
@@ -5088,6 +5104,15 @@
             meaning: saveBtn.dataset.meaning || ''
           });
           showToast(`Đã lưu "${wText}" vào Bộ từ của tôi!`);
+        }
+        if (ui.view === 'set' && ui.activeSetId === 'saved-dict-words') {
+          const savedSetObj = Store.getSetById('saved-dict-words');
+          if (savedSetObj) {
+            ui.fcWords = getOverviewWordsForSet(savedSetObj).words;
+            ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
+            ui.fcFlipped = false;
+            ui.fcMicResult = null;
+          }
         }
         renderDictionary(dictInput.value);
         render();
@@ -5196,6 +5221,7 @@
       }
       await speakEntry(speakText, {
         accent: btn.dataset.accent || 'en-US',
+        ipaAccent: btn.dataset.ipaAccent || '',
         pos: speakPos,
         ipa: speakIpa
       });
@@ -5269,7 +5295,7 @@
         if (sess !== micSessionId) return;
         ui.dictMicResult = report;
         const matchedWord = entry?.toeicMatch || findWordByText(targetWord);
-        recordPronunciationOutcome(targetWord, report, matchedWord?.id, { reviewVocab: false, reviewGoodThreshold: 80 });
+        recordPronunciationOutcome(targetWord, report, matchedWord?.id, { resolveThreshold: 80 });
       } catch (err) {
         if (sess !== micSessionId) return;
         showToast(formatMicError(err));
@@ -5496,7 +5522,7 @@
         const report = await AI.gradePronunciation(targetWord, rec, resolved);
         if (sess !== micSessionId) return;
         ui.fcMicResult = report;
-        recordPronunciationOutcome(targetWord, report, card?.id, { reviewVocab: false, reviewGoodThreshold: 80 });
+        recordPronunciationOutcome(targetWord, report, card?.id, { resolveThreshold: 80 });
       } catch (err) {
         if (sess !== micSessionId) return;
         showToast(formatMicError(err));
@@ -5536,7 +5562,7 @@
         const report = await AI.gradePronunciation(targetWord, rec, resolved);
         if (sess !== micSessionId) return;
         ui.listMicResult = report;
-        recordPronunciationOutcome(targetWord, report, wordObj?.id, { reviewVocab: false, reviewGoodThreshold: 80 });
+        recordPronunciationOutcome(targetWord, report, wordObj?.id, { resolveThreshold: 80 });
       } catch (err) {
         if (sess !== micSessionId) return;
         showToast(formatMicError(err));
@@ -5627,6 +5653,7 @@
       return;
     }
     if (act === 'ctx-toggle-typing') {
+      if (ui.ctxSelected !== null || ui.ctxTypedDone) return;
       ui.ctxClozeTyping = !ui.ctxClozeTyping;
       ui.ctxSelected = null;
       ui.ctxInput = '';
@@ -5982,7 +6009,7 @@
         const report = await AI.gradePronunciation(targetText, rec, resolved);
         if (sess !== micSessionId) return;
         ui.spkResult = report;
-        recordPronunciationOutcome(targetText, report, t.id, { reviewVocab: false, reviewGoodThreshold: 82 });
+        recordPronunciationOutcome(targetText, report, t.id, { resolveThreshold: 80 });
       } catch (err) {
         if (sess !== micSessionId) return;
         showToast(formatMicError(err));
@@ -6037,6 +6064,8 @@
     }
     if (act === 'custom-spk-record') {
       clearTimeout(ui._customSpkDebounce);
+      customSpkReqId++;
+      ui.customSpkLoadingIpa = false;
       const ta = document.getElementById('custom-spk-input');
       const txt = (ta ? ta.value : ui.customSpkText).trim();
       if (!txt) { showToast('Hãy nhập từ, cụm từ hoặc câu để đọc.'); return; }
@@ -6092,6 +6121,7 @@
         const spokenTranscript = String(rec?.transcript || '').trim();
         if (spokenTranscript) {
           ui.grmInput = spokenTranscript;
+          ui.grmGraded = false;
         }
         const targetText = spokenTranscript || String(ui.grmInput || '').trim() || t?.word || '';
         ui.grmMicRecording = false;
@@ -6257,7 +6287,7 @@
         const report = await AI.gradePronunciation(w.word, rec, resolved);
         if (sess !== micSessionId) return;
         ui.aioPronReport = report;
-        recordPronunciationOutcome(w.word, report, w.id, { reviewVocab: false, reviewGoodThreshold: 75 });
+        recordPronunciationOutcome(w.word, report, w.id, { resolveThreshold: 75 });
       } catch (err) {
         if (sess !== micSessionId) return;
         showToast(formatMicError(err));
@@ -6376,18 +6406,29 @@
         showToast('Dịch vụ đồng bộ chưa sẵn sàng.');
         return;
       }
+      const form = document.getElementById('sync-auth-form');
+      const submitBtn = form ? form.querySelector('button[type="submit"]') : null;
+      const signupBtn = form ? form.querySelector('[data-action="sync-signup"]') : null;
+      if (submitBtn) submitBtn.disabled = true;
+      if (signupBtn) signupBtn.disabled = true;
       btn.disabled = true;
-      const res = act === 'sync-signin'
-        ? await window.ToeicSync.signIn(email, password)
-        : await window.ToeicSync.signUp(email, password);
-      if (res.ok) {
-        if (res.needsConfirm) {
-          showToast('Đã tạo tài khoản! Hãy mở email xác nhận rồi đăng nhập.');
+      try {
+        const res = act === 'sync-signin'
+          ? await window.ToeicSync.signIn(email, password)
+          : await window.ToeicSync.signUp(email, password);
+        if (res.ok) {
+          if (res.needsConfirm) {
+            showToast('Đã tạo tài khoản! Hãy mở email xác nhận rồi đăng nhập.');
+          } else {
+            showToast(act === 'sync-signin' ? 'Đã đăng nhập và đồng bộ dữ liệu!' : 'Đã tạo tài khoản và đồng bộ!');
+          }
         } else {
-          showToast(act === 'sync-signin' ? 'Đã đăng nhập và đồng bộ dữ liệu!' : 'Đã tạo tài khoản và đồng bộ!');
+          showToast(res.error || 'Không thể xác thực tài khoản.');
         }
-      } else {
-        showToast(res.error || 'Không thể xác thực tài khoản.');
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+        if (signupBtn) signupBtn.disabled = false;
+        btn.disabled = false;
       }
       render();
       return;
@@ -6642,10 +6683,16 @@
       if (ui.dashActive && !ui.dashOver) {
         ui.dashDurationMs = Math.round(sec * 1000);
         ui.dashTimeLeftMs = Math.min(ui.dashTimeLeftMs, ui.dashDurationMs);
+        const timerTxt = document.getElementById('dash-timer-text');
+        const timerFill = document.getElementById('dash-timer-fill');
+        if (timerTxt) timerTxt.textContent = `${(ui.dashTimeLeftMs / 1000).toFixed(1)}s`;
+        if (timerFill) timerFill.style.width = `${Math.round((ui.dashTimeLeftMs / Math.max(1000, ui.dashDurationMs)) * 100)}%`;
       }
     } else if (e.target.id === 'custom-spk-input') {
       customSpkReqId++;
       ui.customSpkLoadingIpa = false;
+      ui.spkTipPhoneme = null;
+      ui.spkTipCardId = '';
       const spkSubmitBtn = document.querySelector('#custom-spk-form button[type="submit"]');
       if (spkSubmitBtn) {
         spkSubmitBtn.disabled = false;
@@ -6815,6 +6862,7 @@
     if (e.code === 'Space' || (e.key === 'Enter' && isFlashcardSurface)) {
       if (isInteractiveEl && !isFlashcardSurface) return;
       if (ui.setMode === 'overview' && ui.fcBatchDone) return;
+      if (!ui.fcWords.length || ui.fcIndex >= ui.fcWords.length) return;
       e.preventDefault();
       flipActiveFlashcard();
     } else if (ui.setMode === 'overview' && ui.view === 'set') {
