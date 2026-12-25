@@ -509,7 +509,7 @@
         // Fallback smoothly to ToeicTTS.speak
       }
     }
-    await speakEntry(word, { accent, pos: pos || '', ipa: ipa || '' });
+    await speakEntry(word, { accent, ipaAccent: accent, pos: pos || '', ipa: ipa || '' });
   }
 
   function getEffectiveModelState() {
@@ -2026,8 +2026,8 @@
         <div class="fc-word-wrap srs-audio-prompt">
           <p class="srs-audio-caption">Nghe phát âm và nhớ lại từ tiếng Anh + nghĩa tiếng Việt</p>
           <div class="srs-audio-btns">
-            <button class="btn btn-primary btn-sm" type="button" data-action="speak-accent" data-accent="en-US" data-text="${esc(card.word)}" data-pos="${esc(card.pos)}" data-ipa="${esc(card.ipaUS || card.ipa)}">${SVG.speaker} Nghe US</button>
-            <button class="btn btn-secondary btn-sm" type="button" data-action="speak-accent" data-accent="en-GB" data-text="${esc(card.word)}" data-pos="${esc(card.pos)}" data-ipa="${esc(card.ipaUK || card.ipa)}">${SVG.speaker} Nghe UK</button>
+            <button class="btn btn-primary btn-sm" type="button" data-action="speak-accent" data-accent="en-US" data-ipa-accent="en-US" data-text="${esc(card.word)}" data-pos="${esc(card.pos)}" data-ipa="${esc(card.ipaUS || card.ipa)}">${SVG.speaker} Nghe US</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-action="speak-accent" data-accent="en-GB" data-ipa-accent="en-GB" data-text="${esc(card.word)}" data-pos="${esc(card.pos)}" data-ipa="${esc(card.ipaUK || card.ipa)}">${SVG.speaker} Nghe UK</button>
             <button class="btn btn-secondary btn-sm" type="button" data-action="speak-slow" data-text="${esc(card.word)}" data-pos="${esc(card.pos)}" data-ipa="${esc(card.ipa)}">Chậm (0.75x)</button>
           </div>
         </div>
@@ -2683,8 +2683,8 @@
 
         ${ui.learnMode === 'audio' ? `
           <div class="audio-bar">
-            <button class="btn btn-primary btn-sm" type="button" data-action="speak-accent" data-accent="en-US" data-text="${esc(t.word)}" data-pos="${esc(t.pos)}" data-ipa="${esc(t.ipaUS || t.ipa)}">${SVG.speaker} Nghe US</button>
-            <button class="btn btn-secondary btn-sm" type="button" data-action="speak-accent" data-accent="en-GB" data-text="${esc(t.word)}" data-pos="${esc(t.pos)}" data-ipa="${esc(t.ipaUK || t.ipa)}">${SVG.speaker} Nghe UK</button>
+            <button class="btn btn-primary btn-sm" type="button" data-action="speak-accent" data-accent="en-US" data-ipa-accent="en-US" data-text="${esc(t.word)}" data-pos="${esc(t.pos)}" data-ipa="${esc(t.ipaUS || t.ipa)}">${SVG.speaker} Nghe US</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-action="speak-accent" data-accent="en-GB" data-ipa-accent="en-GB" data-text="${esc(t.word)}" data-pos="${esc(t.pos)}" data-ipa="${esc(t.ipaUK || t.ipa)}">${SVG.speaker} Nghe UK</button>
             <span class="audio-status">Nghe từ tiếng Anh (US hoặc UK) và chọn nghĩa đúng bên dưới</span>
           </div>
         ` : `
@@ -2767,8 +2767,8 @@
         </div>
 
         <div class="audio-bar">
-          <button class="btn btn-primary btn-sm" type="button" data-action="speak-accent" data-accent="en-US" data-text="${esc(t.word)}" data-pos="${esc(t.pos)}" data-ipa="${esc(t.ipaUS || t.ipa)}">${SVG.speaker} Nghe US</button>
-          <button class="btn btn-secondary btn-sm" type="button" data-action="speak-accent" data-accent="en-GB" data-text="${esc(t.word)}" data-pos="${esc(t.pos)}" data-ipa="${esc(t.ipaUK || t.ipa)}">${SVG.speaker} Nghe UK</button>
+          <button class="btn btn-primary btn-sm" type="button" data-action="speak-accent" data-accent="en-US" data-ipa-accent="en-US" data-text="${esc(t.word)}" data-pos="${esc(t.pos)}" data-ipa="${esc(t.ipaUS || t.ipa)}">${SVG.speaker} Nghe US</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-action="speak-accent" data-accent="en-GB" data-ipa-accent="en-GB" data-text="${esc(t.word)}" data-pos="${esc(t.pos)}" data-ipa="${esc(t.ipaUK || t.ipa)}">${SVG.speaker} Nghe UK</button>
           <button class="btn btn-secondary btn-sm" type="button" data-action="speak-slow" data-text="${esc(t.word)}" data-pos="${esc(t.pos)}" data-ipa="${esc(t.ipa)}">Chậm (0.75x)</button>
         </div>
         ${r ? renderAudioStatusSlot() : ''}
@@ -4083,7 +4083,7 @@
       const sugList = res.toeicSuggestions || [];
       const spellList = res.spellSuggestions || [];
       const hasAnySuggest = spellList.length > 0 || sugList.length > 0;
-      const hideTtsForVi = isVietnameseText(res.query) || Boolean(res.isVietnameseQuery);
+      const hideTtsForVi = Boolean(res.isVietnameseQuery) || Boolean(Dictionary?.hasStrictVietnameseChars?.(res.query));
       resultHtml = `
         <div class="empty-state">
           <h2>${isOffline ? `Chưa có từ “${esc(res.query)}” trong bộ nhớ đệm ngoại tuyến` : `Không tìm thấy từ “${esc(res.query)}”`}</h2>
@@ -4335,8 +4335,8 @@
       const r = ui.troubleResult;
       bodyHtml = `
         <div class="audio-bar">
-          <button class="btn btn-primary btn-sm" type="button" data-action="speak-accent" data-accent="en-US" data-text="${esc(w.word)}" data-pos="${esc(w.pos)}" data-ipa="${esc(w.ipaUS || w.ipa)}">${SVG.speaker} Nghe US</button>
-          <button class="btn btn-secondary btn-sm" type="button" data-action="speak-accent" data-accent="en-GB" data-text="${esc(w.word)}" data-pos="${esc(w.pos)}" data-ipa="${esc(w.ipaUK || w.ipa)}">${SVG.speaker} Nghe UK</button>
+          <button class="btn btn-primary btn-sm" type="button" data-action="speak-accent" data-accent="en-US" data-ipa-accent="en-US" data-text="${esc(w.word)}" data-pos="${esc(w.pos)}" data-ipa="${esc(w.ipaUS || w.ipa)}">${SVG.speaker} Nghe US</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-action="speak-accent" data-accent="en-GB" data-ipa-accent="en-GB" data-text="${esc(w.word)}" data-pos="${esc(w.pos)}" data-ipa="${esc(w.ipaUK || w.ipa)}">${SVG.speaker} Nghe UK</button>
           <button class="btn btn-secondary btn-sm" type="button" data-action="speak-slow" data-text="${esc(w.word)}" data-pos="${esc(w.pos)}" data-ipa="${esc(w.ipa)}">Chậm (0.75x)</button>
           <span class="audio-status">Nghĩa: <strong>${esc(w.meaning)}</strong> (${esc(w.pos)})</span>
         </div>
@@ -5023,6 +5023,25 @@
       }
     });
   }
+  function syncActiveSetCardsAfterMutation(setId) {
+    if (ui.view !== 'set' || ui.activeSetId !== setId) return;
+    const setObj = Store.getSetById(setId);
+    if (!setObj) return;
+    if (ui.setMode === 'overview') {
+      ui.fcWords = setId === 'saved-dict-words'
+        ? getOverviewWordsForSet(setObj).words
+        : [...setObj.words];
+    } else if (ui.setMode === 'srs') {
+      const validSetIds = new Set((setObj.words || []).map(w => w && w.id).filter(Boolean));
+      ui.fcWords = (ui.fcWords || []).filter(w => w && validSetIds.has(w.id));
+    } else {
+      return;
+    }
+    ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
+    ui.fcFlipped = false;
+    ui.fcMicResult = null;
+  }
+
   if (dictResults) {
     dictResults.addEventListener('click', async e => {
       const fullBtn = e.target.closest('[data-dict-full-lookup]');
@@ -5075,15 +5094,7 @@
           Store.saveDictionaryWord(entry);
           showToast(`Đã lưu "${entry.word}" vào Bộ từ của tôi!`);
         }
-        if (ui.view === 'set' && ui.activeSetId === 'saved-dict-words') {
-          const savedSetObj = Store.getSetById('saved-dict-words');
-          if (savedSetObj) {
-            ui.fcWords = getOverviewWordsForSet(savedSetObj).words;
-            ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
-            ui.fcFlipped = false;
-            ui.fcMicResult = null;
-          }
-        }
+        syncActiveSetCardsAfterMutation('saved-dict-words');
         renderDictionary(dictInput.value);
         render();
         return;
@@ -5105,15 +5116,7 @@
           });
           showToast(`Đã lưu "${wText}" vào Bộ từ của tôi!`);
         }
-        if (ui.view === 'set' && ui.activeSetId === 'saved-dict-words') {
-          const savedSetObj = Store.getSetById('saved-dict-words');
-          if (savedSetObj) {
-            ui.fcWords = getOverviewWordsForSet(savedSetObj).words;
-            ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
-            ui.fcFlipped = false;
-            ui.fcMicResult = null;
-          }
-        }
+        syncActiveSetCardsAfterMutation('saved-dict-words');
         renderDictionary(dictInput.value);
         render();
       }
@@ -5390,15 +5393,7 @@
       e.stopPropagation();
       const mastered = Store.toggleMastered(btn.dataset.id);
       showToast(mastered ? 'Đã đánh dấu từ này là Đã thuộc!' : 'Đã chuyển về Đang học.');
-      if (ui.view === 'set' && ui.activeSetId === 'virtual-weak') {
-        const setObj = Store.getSetById('virtual-weak');
-        if (setObj) {
-          ui.fcWords = [...setObj.words];
-          ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
-          ui.fcFlipped = false;
-          ui.fcMicResult = null;
-        }
-      }
+      syncActiveSetCardsAfterMutation('virtual-weak');
       render();
       return;
     }
@@ -5406,15 +5401,7 @@
       e.stopPropagation();
       const fav = Store.toggleFavorite(btn.dataset.id);
       showToast(fav ? 'Đã gắn sao từ này.' : 'Đã bỏ sao.');
-      if (ui.view === 'set' && ui.activeSetId === 'virtual-starred') {
-        const setObj = Store.getSetById('virtual-starred');
-        if (setObj) {
-          ui.fcWords = [...setObj.words];
-          ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
-          ui.fcFlipped = false;
-          ui.fcMicResult = null;
-        }
-      }
+      syncActiveSetCardsAfterMutation('virtual-starred');
       render();
       return;
     }

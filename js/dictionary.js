@@ -862,7 +862,12 @@ window.ToeicDictionary = (function () {
     const toeicMatch = findToeicMatch(normQuery);
     const toeicSuggestions = searchLocal(normQuery, 12);
     const viQuery = isVietnameseQuery(normQuery);
-    if (viQuery && !toeicMatch && (hasStrictVietnameseChars(normQuery) || toeicSuggestions.length > 0)) {
+    const normLow = normQuery.toLowerCase();
+    const hasViMeaningMatch = toeicSuggestions.some(s =>
+      s && s.source === 'toeic-catalog' && String(s.meaning || '').toLowerCase().includes(normLow)
+    );
+    const treatedAsVietnamese = viQuery && !toeicMatch && (hasStrictVietnameseChars(normQuery) || hasViMeaningMatch);
+    if (treatedAsVietnamese) {
       return {
         status: 'not-found',
         query: normQuery,
@@ -1000,8 +1005,8 @@ window.ToeicDictionary = (function () {
       return {
         status: 'offline-miss',
         query: normQuery,
-        isVietnameseQuery: viQuery,
-        viMatches: viQuery ? toeicSuggestions : [],
+        isVietnameseQuery: treatedAsVietnamese,
+        viMatches: treatedAsVietnamese ? toeicSuggestions : [],
         toeicSuggestions,
         spellSuggestions
       };
@@ -1010,8 +1015,8 @@ window.ToeicDictionary = (function () {
     return {
       status: 'not-found',
       query: normQuery,
-      isVietnameseQuery: viQuery,
-      viMatches: viQuery ? toeicSuggestions : [],
+      isVietnameseQuery: treatedAsVietnamese,
+      viMatches: treatedAsVietnamese ? toeicSuggestions : [],
       toeicSuggestions,
       spellSuggestions
     };

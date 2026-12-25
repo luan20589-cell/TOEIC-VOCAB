@@ -1551,6 +1551,7 @@ window.ToeicAI = (function () {
       let latestInterim = '';
       let pendingSpeechError = '';
       let offlineStopTimer = null;
+      let manualStopTimer = null;
       let cancelled = false;
       let mediaReady = false;
       const surfaceKey = String(opts.surface || 'default');
@@ -1580,6 +1581,7 @@ window.ToeicAI = (function () {
 
       function stopMediaAndReturn(payload) {
         if (offlineStopTimer) { clearTimeout(offlineStopTimer); offlineStopTimer = null; }
+        if (manualStopTimer) { clearTimeout(manualStopTimer); manualStopTimer = null; }
         activeRecognition = null;
         activeStopHandler = null;
         const acousticStats = stopLevelMeter();
@@ -1631,6 +1633,30 @@ window.ToeicAI = (function () {
             speechRecError: pendingSpeechError || 'audio-only',
             alternatives: latestInterim ? [{ transcript: latestInterim, confidence: 0.75 }] : []
           });
+          return;
+        }
+        if (rec && !pendingSpeechError) {
+          if (manualStopTimer) { clearTimeout(manualStopTimer); manualStopTimer = null; }
+          manualStopTimer = setTimeout(() => {
+            if (settled) return;
+            try { rec.abort(); } catch (_) {}
+            settled = true;
+            if (latestInterim || audioChunks.length > 0) {
+              stopMediaAndReturn({
+                transcript: latestInterim || '',
+                confidence: latestInterim ? 0.75 : 0,
+                speechRecError: 'stop-timeout',
+                alternatives: latestInterim ? [{ transcript: latestInterim, confidence: 0.75 }] : []
+              });
+            } else {
+              activeRecognition = null;
+              activeStopHandler = null;
+              stopLevelMeter();
+              if (mediaRecorder && mediaRecorder.state !== 'inactive') { try { mediaRecorder.stop(); } catch (_) {} }
+              releaseMicIfSecure();
+              reject(new Error('Không thu được giọng nói. Hãy thử lại gần micro hơn.'));
+            }
+          }, 2500);
         }
       };
 
@@ -1666,6 +1692,7 @@ window.ToeicAI = (function () {
 
         rec.onerror = e => {
           if (settled) return;
+          if (manualStopTimer) { clearTimeout(manualStopTimer); manualStopTimer = null; }
           const errCode = e?.error || 'unknown';
           if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
             settled = true;
@@ -1731,6 +1758,7 @@ window.ToeicAI = (function () {
         };
 
         rec.onend = () => {
+          if (manualStopTimer) { clearTimeout(manualStopTimer); manualStopTimer = null; }
           if (settled || pendingSpeechError) return;
           if (latestInterim) {
             settled = true;
@@ -2950,7 +2978,16 @@ Return ONLY valid JSON: {"score":<0-100>,"isCorrect":<bool>,"termUsed":<bool>,"c
         const data = await res.json();
         const parsed = parseGeminiJson(data?.candidates?.[0]?.content?.parts?.[0]?.text || '');
         if (parsed && typeof parsed.score === 'number') {
-          return Object.assign({ source: 'gemini', errors: [], exampleRef: wordItem?.example || '' }, parsed);
+          const normScore = clamp(Math.round(parsed.score), 0, 100);
+          const normErrors = Array.isArray(parsed.errors) ? parsed.errors : [];
+          const normTermUsed = typeof parsed.termUsed === 'boolean' ? parsed.termUsed : checkTermUsed(sentence, wordItem?.word || '');
+          const normIsCorrect = typeof parsed.isCorrect === 'boolean' ? parsed.isCorrect : (normScore >= 80 && normErrors.length === 0);
+          return Object.assign({ source: 'gemini', exampleRef: wordItem?.example || '' }, parsed, {
+            score: normScore,
+            errors: normErrors,
+            termUsed: normTermUsed,
+            isCorrect: normIsCorrect
+          });
         }
       } catch (_) { /* fall through to LanguageTool */ }
       finally {

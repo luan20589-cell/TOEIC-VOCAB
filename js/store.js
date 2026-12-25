@@ -223,8 +223,11 @@ window.ToeicStore = (function () {
     return defaultState();
   }
 
+  let lastMonotonicTs = 0;
   function monotonicNow() {
-    return Math.max(Date.now(), (Number(state.resetAt) || 0) + 1);
+    const floor = Math.max(Number(state.resetAt) || 0, lastMonotonicTs);
+    lastMonotonicTs = Math.max(Date.now(), floor + 1);
+    return lastMonotonicTs;
   }
 
   function save(opts) {
@@ -525,8 +528,12 @@ window.ToeicStore = (function () {
     const day = snapshot.today || todayStr();
 
     if (!isPlainObject(state.vocab)) state.vocab = {};
-    if (snapshot.hasVocab && snapshot.vocab) state.vocab[id] = JSON.parse(JSON.stringify(snapshot.vocab));
-    else delete state.vocab[id];
+    if (snapshot.hasVocab && snapshot.vocab) {
+      state.vocab[id] = JSON.parse(JSON.stringify(snapshot.vocab));
+      state.vocab[id].updatedAt = monotonicNow();
+    } else {
+      delete state.vocab[id];
+    }
 
     if (!isPlainObject(state.trouble)) state.trouble = {};
     if (snapshot.hasTrouble && snapshot.trouble) state.trouble[id] = JSON.parse(JSON.stringify(snapshot.trouble));
@@ -1446,9 +1453,11 @@ window.ToeicStore = (function () {
     }
     const existingKey = state.settings && state.settings.geminiApiKey ? state.settings.geminiApiKey : '';
     const prevResetAt = Math.max(0, Number(state.resetAt) || 0);
+    const prevUpdatedAt = Math.max(0, Number(state.updatedAt) || 0);
     state = normalizeState(parsed);
     const floorTs = Math.max(prevResetAt, Number(state.resetAt) || 0);
-    const now = Math.max(Date.now(), floorTs + 1);
+    const now = Math.max(Date.now(), floorTs + 1, prevUpdatedAt + 1, lastMonotonicTs + 1);
+    lastMonotonicTs = now;
     state.resetAt = floorTs;
 
     if (isPlainObject(state.vocab)) {

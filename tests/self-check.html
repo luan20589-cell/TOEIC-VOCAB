@@ -16,17 +16,17 @@
   <div id="results">Đang chạy kiểm tra...</div>
 
   <!-- TOEIC VOCAB Static Modules (strict SPEC.md load order) -->
-  <script src="../js/vocab-sets-1.js?v=20261225l"></script>
-  <script src="../js/vocab-sets-2.js?v=20261225l"></script>
-  <script src="../js/vocab-sets-3.js?v=20261225l"></script>
-  <script src="../js/vocab-sets-4.js?v=20261225l"></script>
-  <script src="../js/data-vocab.js?v=20261225l"></script>
-  <script src="../js/vocab-enrichment.js?v=20261225l"></script>
-  <script src="../js/store.js?v=20261225l"></script>
-  <script src="../js/sync.js?v=20261225l"></script>
-  <script src="../js/tts.js?v=20261225l"></script>
-  <script src="../js/dictionary.js?v=20261225l"></script>
-  <script src="../js/speech-ai.js?v=20261225l"></script>
+  <script src="../js/vocab-sets-1.js?v=20261225m"></script>
+  <script src="../js/vocab-sets-2.js?v=20261225m"></script>
+  <script src="../js/vocab-sets-3.js?v=20261225m"></script>
+  <script src="../js/vocab-sets-4.js?v=20261225m"></script>
+  <script src="../js/data-vocab.js?v=20261225m"></script>
+  <script src="../js/vocab-enrichment.js?v=20261225m"></script>
+  <script src="../js/store.js?v=20261225m"></script>
+  <script src="../js/sync.js?v=20261225m"></script>
+  <script src="../js/tts.js?v=20261225m"></script>
+  <script src="../js/dictionary.js?v=20261225m"></script>
+  <script src="../js/speech-ai.js?v=20261225m"></script>
   <script>
     (async function () {
       const log = [];
@@ -134,7 +134,7 @@
           customSets: [{ id: 'custom-mig', title: 'Migrated', isCustom: true, count: 1, words: [vocab[0]] }],
           settings: { theme: 'light', ttsRate: 1.0, ttsAccent: 'en-GB', showTactics: true }
         }));
-        await reloadScript('../js/store.js?v=20261225l');
+        await reloadScript('../js/store.js?v=20261225m');
         const migratedState = window.ToeicStore.getState();
         const migratedRaw = JSON.parse(localStorage.getItem('toeic_vocab_v1') || '{}');
         assert('R1/M2: Cold-start migration from legacy key -> toeic_vocab_v1 preserves SRS/XP/customSets, strips R&L, removes legacy key',
@@ -151,7 +151,7 @@
         // Corrupt legacy JSON must NOT wipe legacy storage key
         localStorage.removeItem('toeic_vocab_v1');
         localStorage.setItem(LEGACY_STORAGE_KEY, '{CORRUPT_LEGACY_JSON');
-        await reloadScript('../js/store.js?v=20261225l');
+        await reloadScript('../js/store.js?v=20261225m');
         assert('R1/M2: Corrupt legacy JSON preserves legacy key intact without throwing',
           localStorage.getItem(LEGACY_STORAGE_KEY) === '{CORRUPT_LEGACY_JSON' &&
           typeof window.ToeicStore.getState().xp === 'number');
@@ -1960,6 +1960,43 @@
         assert('18m Monotonic Reset & Deleted Set Restore: importJson beats resetAt & deleted customSet survives mergeStates',
           restored18m.updatedAt > restored18m.resetAt &&
           merged18m.customSets.some(s => s && s.id === created18m.id));
+
+        // 18n. Offline accented loanword returns offline-miss with isVietnameseQuery === false
+        const cafeOffline18n = await window.ToeicDictionary.lookup('café', { skipCache: true, allowOnline: false });
+        assert('18n Offline Accented Loanword: café returns offline-miss with isVietnameseQuery === false',
+          cafeOffline18n && cafeOffline18n.status === 'offline-miss' && cafeOffline18n.isVietnameseQuery === false);
+
+        // 18o. Same-ms deleteCustomSet -> importJson (no resetAll) & removeSavedDictionaryWord -> saveDictionaryWord survive mergeStates
+        const cs18o = window.ToeicStore.addCustomSet('No-Reset Restore Set', 'Expedite | Đẩy nhanh');
+        const backup18o = window.ToeicStore.exportJson();
+        window.ToeicStore.deleteCustomSet(cs18o.id);
+        const remoteDelSet18o = JSON.parse(window.ToeicStore.exportJson());
+        const restored18o = window.ToeicStore.importJson(backup18o);
+        const mergedSet18o = window.ToeicSync.mergeStates(restored18o, remoteDelSet18o);
+
+        const saved18oA = window.ToeicStore.saveDictionaryWord({ word: 'resilient', pos: 'adj', ipaUs: '/rɪˈzɪl.jənt/', meaning: 'Kiên cường' });
+        window.ToeicStore.removeSavedDictionaryWord('resilient');
+        const remoteDelWord18o = JSON.parse(window.ToeicStore.exportJson());
+        window.ToeicStore.saveDictionaryWord({ word: 'resilient', pos: 'adj', ipaUs: '/rɪˈzɪl.jənt/', meaning: 'Kiên cường' });
+        const localResaved18o = JSON.parse(window.ToeicStore.exportJson());
+        const mergedWord18o = window.ToeicSync.mergeStates(localResaved18o, remoteDelWord18o);
+        const mergedSavedDict18o = (mergedWord18o.customSets || []).find(s => s && s.id === 'saved-dict-words');
+        assert('18o Same-ms Tombstone Override: deleted set restored via importJson & re-saved dict word survive mergeStates',
+          mergedSet18o.customSets.some(s => s && s.id === cs18o.id) &&
+          Boolean(mergedSavedDict18o && (mergedSavedDict18o.words || []).some(w => w && w.id === saved18oA.wordItem.id)));
+
+        // 18p. restoreVocabSnapshot bumps updatedAt monotonically past the undone review so mergeStates keeps undone state
+        const w18p = vocab[25].id;
+        window.ToeicStore.reviewVocab(w18p, 'hard');
+        const snap18p = window.ToeicStore.captureVocabSnapshot(w18p);
+        window.ToeicStore.reviewVocab(w18p, 'mastered');
+        const remoteAfterReview18p = JSON.parse(window.ToeicStore.exportJson());
+        window.ToeicStore.restoreVocabSnapshot(snap18p);
+        const localAfterUndo18p = JSON.parse(window.ToeicStore.exportJson());
+        const mergedUndo18p = window.ToeicSync.mergeStates(localAfterUndo18p, remoteAfterReview18p);
+        assert('18p Undo Snapshot Sync Safety: restoreVocabSnapshot bumps updatedAt and survives mergeStates',
+          localAfterUndo18p.vocab[w18p].updatedAt > remoteAfterReview18p.vocab[w18p].updatedAt &&
+          mergedUndo18p.vocab[w18p]?.status === 'learning');
       } finally {
         Storage.prototype.setItem = origSetItem;
         window.fetch = origFetch;
@@ -1995,7 +2032,7 @@
         if (vocabStateBackup === null) localStorage.removeItem('toeic_vocab_v1');
 
         window.ToeicDictionary = origDictRef;
-        await reloadScript('../js/dictionary.js?v=20261225l');
+        await reloadScript('../js/dictionary.js?v=20261225m');
       }
 
       const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
