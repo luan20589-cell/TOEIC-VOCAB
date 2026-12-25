@@ -2632,12 +2632,16 @@ Return ONLY valid JSON with this exact schema:
         const data = await res.json();
         const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
         const parsed = parseGeminiJson(raw);
-        if (parsed && typeof parsed.overallScore === 'number' && Array.isArray(parsed.words)) {
+        if (parsed && Number.isFinite(parsed.overallScore) && Array.isArray(parsed.words)) {
           const safeBreakdown = (parsed.breakdown && typeof parsed.breakdown === 'object' && !Array.isArray(parsed.breakdown))
             ? Object.assign({}, baseLocal.breakdown, parsed.breakdown)
             : baseLocal.breakdown;
           return Object.assign({}, baseLocal, parsed, {
+            ungraded: false,
+            overallScore: clamp(Math.round(parsed.overallScore), 0, 100),
             breakdown: safeBreakdown,
+            coaching: Array.isArray(parsed.coaching) && parsed.coaching.length ? parsed.coaching : baseLocal.coaching,
+            summary: typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim() : baseLocal.summary,
             engine: 'gemini-audio',
             engineBadge: 'Gemini Audio AI (Nghe trực tiếp file ghi âm)',
             spokenText: rec.transcript || '',
@@ -3004,16 +3008,22 @@ Return ONLY valid JSON: {"score":<0-100>,"isCorrect":<bool>,"termUsed":<bool>,"c
         if (!res.ok) throw new Error(`API ${res.status}`);
         const data = await res.json();
         const parsed = parseGeminiJson(data?.candidates?.[0]?.content?.parts?.[0]?.text || '');
-        if (parsed && typeof parsed.score === 'number') {
+        if (parsed && Number.isFinite(parsed.score)) {
           const normScore = clamp(Math.round(parsed.score), 0, 100);
           const normErrors = Array.isArray(parsed.errors) ? parsed.errors : [];
           const normTermUsed = typeof parsed.termUsed === 'boolean' ? parsed.termUsed : checkTermUsed(sentence, wordItem?.word || '');
           const normIsCorrect = typeof parsed.isCorrect === 'boolean' ? parsed.isCorrect : (normScore >= 80 && normErrors.length === 0);
+          const normCefr = typeof parsed.cefr === 'string' && parsed.cefr.trim()
+            ? parsed.cefr.trim()
+            : (normScore >= 85 ? 'B2' : normScore >= 65 ? 'B1' : 'A2');
+          const normTip = typeof parsed.tip === 'string' ? parsed.tip : '';
           return Object.assign({ source: 'gemini', exampleRef: wordItem?.example || '' }, parsed, {
             score: normScore,
             errors: normErrors,
             termUsed: normTermUsed,
-            isCorrect: normIsCorrect
+            isCorrect: normIsCorrect,
+            cefr: normCefr,
+            tip: normTip
           });
         }
       } catch (_) { /* fall through to LanguageTool */ }

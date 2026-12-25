@@ -780,11 +780,14 @@
       </div>
     ` : '';
 
+    const isUngraded = report.ungraded === true;
     return `
       <div class="compact-pron-card" data-compact-pron-card="${esc(cardId)}" role="region" aria-label="Kết quả chấm phát âm ${esc(targetText)}">
         <div class="compact-pron-head">
           <div class="compact-pron-badges">
-            <span class="badge ${scoreCls} compact-pron-score">${score}/100</span>
+            ${isUngraded
+              ? '<span class="badge badge-warm compact-pron-score">Chưa chấm</span>'
+              : `<span class="badge ${scoreCls} compact-pron-score">${score}/100</span>`}
             <span class="badge ${engineCls}">${esc(engineLabel)}</span>
             ${opts.label ? `<span class="mini-label">${esc(opts.label)}</span>` : ''}
           </div>
@@ -2888,15 +2891,18 @@
       ? targetMeta.resolvedWords
       : res.words;
 
+    const isUngraded = res.ungraded === true;
     return `
       <div class="diff-box" style="margin-top:var(--space-4);">
         <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:var(--space-2);">
           <div>
-            <strong style="font-size:1.05rem;">Điểm phát âm IPA: ${res.overallScore}/100</strong>
+            <strong style="font-size:1.05rem;">${isUngraded ? 'Chưa chấm điểm phát âm IPA' : `Điểm phát âm IPA: ${res.overallScore}/100`}</strong>
             <div style="font-size:0.84rem; color:var(--text-secondary); margin-top:2px;">${esc(res.summary)}</div>
           </div>
           <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap;">
-            <span class="badge ${res.overallScore >= 85 ? 'badge-success' : res.overallScore >= 65 ? 'badge-warm' : 'badge-danger'}">${res.overallScore}/100</span>
+            ${isUngraded
+              ? '<span class="badge badge-warm">Chưa chấm</span>'
+              : `<span class="badge ${res.overallScore >= 85 ? 'badge-success' : res.overallScore >= 65 ? 'badge-warm' : 'badge-danger'}">${res.overallScore}/100</span>`}
             <span class="badge badge-primary">${esc(engineLabel)}</span>
           </div>
         </div>
@@ -3511,7 +3517,7 @@
     } else if (ui.aioStep === 2) {
       inner = `
         <div class="audio-bar">
-          <button class="btn btn-primary btn-sm" type="button" data-action="speak-accent" data-accent="en-US" data-text="${esc(w.word)}" data-pos="${esc(w.pos)}" data-ipa="${esc(w.ipaUS || w.ipa)}">${SVG.speaker} Nghe US</button>
+          <button class="btn btn-primary btn-sm" type="button" data-action="speak-accent" data-accent="en-US" data-ipa-accent="en-US" data-text="${esc(w.word)}" data-pos="${esc(w.pos)}" data-ipa="${esc(w.ipaUS || w.ipa)}">${SVG.speaker} Nghe US</button>
           <button class="btn btn-secondary btn-sm" type="button" data-action="speak-slow" data-text="${esc(w.word)}" data-pos="${esc(w.pos)}" data-ipa="${esc(w.ipa)}">Chậm (0.75x)</button>
         </div>
         ${ui.aioFeedback ? renderAudioStatusSlot() : ''}
@@ -5028,10 +5034,16 @@
     const setObj = Store.getSetById(setId);
     if (!setObj) return;
     if (ui.setMode === 'overview') {
+      const prevLen = (ui.fcWords || []).length;
       ui.fcWords = setId === 'saved-dict-words'
         ? getOverviewWordsForSet(setObj).words
         : [...setObj.words];
-      ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
+      if (ui.fcWords.length > prevLen && ui.fcBatchDone) {
+        ui.fcBatchDone = false;
+        ui.fcIndex = 0;
+      } else {
+        ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
+      }
     } else if (ui.setMode === 'srs') {
       const wasComplete = ui.fcIndex >= (ui.fcWords || []).length;
       const validSetIds = new Set((setObj.words || []).map(w => w && w.id).filter(Boolean));
@@ -5319,13 +5331,7 @@
       const wText = btn.dataset.word;
       if (Store.removeSavedDictionaryWord(wText)) {
         showToast(`Đã xóa "${wText}" khỏi Bộ từ đã lưu.`);
-        const setObj = Store.getSetById(ui.activeSetId);
-        if (setObj) {
-          ui.fcWords = getOverviewWordsForSet(setObj).words;
-          ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
-          ui.fcFlipped = false;
-          ui.fcMicResult = null;
-        }
+        syncActiveSetCardsAfterMutation('saved-dict-words');
         render();
       }
       return;

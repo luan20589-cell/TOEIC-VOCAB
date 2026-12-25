@@ -16,17 +16,17 @@
   <div id="results">Đang chạy kiểm tra...</div>
 
   <!-- TOEIC VOCAB Static Modules (strict SPEC.md load order) -->
-  <script src="../js/vocab-sets-1.js?v=20261225n"></script>
-  <script src="../js/vocab-sets-2.js?v=20261225n"></script>
-  <script src="../js/vocab-sets-3.js?v=20261225n"></script>
-  <script src="../js/vocab-sets-4.js?v=20261225n"></script>
-  <script src="../js/data-vocab.js?v=20261225n"></script>
-  <script src="../js/vocab-enrichment.js?v=20261225n"></script>
-  <script src="../js/store.js?v=20261225n"></script>
-  <script src="../js/sync.js?v=20261225n"></script>
-  <script src="../js/tts.js?v=20261225n"></script>
-  <script src="../js/dictionary.js?v=20261225n"></script>
-  <script src="../js/speech-ai.js?v=20261225n"></script>
+  <script src="../js/vocab-sets-1.js?v=20261225o"></script>
+  <script src="../js/vocab-sets-2.js?v=20261225o"></script>
+  <script src="../js/vocab-sets-3.js?v=20261225o"></script>
+  <script src="../js/vocab-sets-4.js?v=20261225o"></script>
+  <script src="../js/data-vocab.js?v=20261225o"></script>
+  <script src="../js/vocab-enrichment.js?v=20261225o"></script>
+  <script src="../js/store.js?v=20261225o"></script>
+  <script src="../js/sync.js?v=20261225o"></script>
+  <script src="../js/tts.js?v=20261225o"></script>
+  <script src="../js/dictionary.js?v=20261225o"></script>
+  <script src="../js/speech-ai.js?v=20261225o"></script>
   <script>
     (async function () {
       const log = [];
@@ -134,7 +134,7 @@
           customSets: [{ id: 'custom-mig', title: 'Migrated', isCustom: true, count: 1, words: [vocab[0]] }],
           settings: { theme: 'light', ttsRate: 1.0, ttsAccent: 'en-GB', showTactics: true }
         }));
-        await reloadScript('../js/store.js?v=20261225n');
+        await reloadScript('../js/store.js?v=20261225o');
         const migratedState = window.ToeicStore.getState();
         const migratedRaw = JSON.parse(localStorage.getItem('toeic_vocab_v1') || '{}');
         assert('R1/M2: Cold-start migration from legacy key -> toeic_vocab_v1 preserves SRS/XP/customSets, strips R&L, removes legacy key',
@@ -151,7 +151,7 @@
         // Corrupt legacy JSON must NOT wipe legacy storage key
         localStorage.removeItem('toeic_vocab_v1');
         localStorage.setItem(LEGACY_STORAGE_KEY, '{CORRUPT_LEGACY_JSON');
-        await reloadScript('../js/store.js?v=20261225n');
+        await reloadScript('../js/store.js?v=20261225o');
         assert('R1/M2: Corrupt legacy JSON preserves legacy key intact without throwing',
           localStorage.getItem(LEGACY_STORAGE_KEY) === '{CORRUPT_LEGACY_JSON' &&
           typeof window.ToeicStore.getState().xp === 'number');
@@ -2054,7 +2054,7 @@
             cachedAt: Date.now() - 10000
           }
         }));
-        await reloadScript('../js/dictionary.js?v=20261225n');
+        await reloadScript('../js/dictionary.js?v=20261225o');
         window.ToeicDictionary._setProvidersForTest({
           isOnline: () => true,
           fetch: async () => { throw new TypeError('Failed to fetch'); },
@@ -2064,6 +2064,43 @@
         window.ToeicDictionary._setProvidersForTest(null);
         assert('18t Stale Cache Fallback: failed online refresh falls back to existing cacheVer: 1 entry',
           staleRes18t && staleRes18t.source === 'cache' && staleRes18t.word === 'stalecacheword');
+
+        // 18u. Gemini Audio grading on audio-only recording explicitly clears inherited ungraded: true
+        const savedFetch18u = window.fetch;
+        try {
+          window.ToeicStore.updateSettings({ geminiApiKey: 'test-gemini-key-18u' });
+          window.fetch = async url => {
+            if (String(url).includes('generativelanguage.googleapis.com')) {
+              return new Response(JSON.stringify({
+                candidates: [{
+                  content: {
+                    parts: [{
+                      text: JSON.stringify({
+                        overallScore: 91,
+                        breakdown: { phonemeScore: 37, endingScore: 23, stressScore: 18, fluencyScore: 13 },
+                        summary: 'Phát âm rất rõ âm /iː/ và bỏ âm p câm chuẩn.',
+                        words: [{ word: 'receipt', ipa: '/rɪˈsiːt/', score: 91, phonemes: [{ symbol: 'r', isStress: false, status: 'ok', actual: '' }] }],
+                        coaching: [{ tag: 'Âm câm', words: 'receipt', tip: 'Bỏ âm p câm chính xác.' }]
+                      })
+                    }]
+                  }
+                }]
+              }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            return new Response('{}', { status: 404 });
+          };
+          const wavBlob18u = makeSilentWavBlob(0.25, 16000);
+          const gemRes18u = await window.ToeicAI.gradePronunciation('receipt', {
+            transcript: '',
+            speechRecError: 'audio-only',
+            audioBlob: wavBlob18u
+          });
+          assert('18u Gemini Audio Clears Ungraded: audio-only Gemini result sets engine=gemini-audio, ungraded=false, overallScore=91',
+            gemRes18u && gemRes18u.engine === 'gemini-audio' && gemRes18u.ungraded === false && gemRes18u.overallScore === 91);
+        } finally {
+          window.fetch = savedFetch18u;
+          window.ToeicStore.updateSettings({ geminiApiKey: '' });
+        }
       } finally {
         Storage.prototype.setItem = origSetItem;
         window.fetch = origFetch;
@@ -2099,7 +2136,7 @@
         if (vocabStateBackup === null) localStorage.removeItem('toeic_vocab_v1');
 
         window.ToeicDictionary = origDictRef;
-        await reloadScript('../js/dictionary.js?v=20261225n');
+        await reloadScript('../js/dictionary.js?v=20261225o');
       }
 
       const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
