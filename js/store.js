@@ -225,14 +225,14 @@ window.ToeicStore = (function () {
 
   let lastMonotonicTs = 0;
   function monotonicNow() {
-    const floor = Math.max(Number(state.resetAt) || 0, lastMonotonicTs);
+    const floor = Math.max(Number(state.resetAt) || 0, Number(state.updatedAt) || 0, lastMonotonicTs);
     lastMonotonicTs = Math.max(Date.now(), floor + 1);
     return lastMonotonicTs;
   }
 
   function save(opts) {
     const silent = Boolean(opts && opts.silent);
-    if (!silent) state.updatedAt = Math.max(Date.now(), Number(state.updatedAt) || 0);
+    if (!silent) state.updatedAt = Math.max(Date.now(), lastMonotonicTs, Number(state.updatedAt) || 0);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       if (!silent) {
@@ -254,6 +254,7 @@ window.ToeicStore = (function () {
   function replaceStateSilent(nextRaw) {
     const keepKey = state.settings && state.settings.geminiApiKey ? state.settings.geminiApiKey : '';
     state = normalizeState(nextRaw);
+    lastMonotonicTs = Math.max(lastMonotonicTs, Number(state.updatedAt) || 0, Number(state.resetAt) || 0);
     state.settings.geminiApiKey = keepKey;
     save({ silent: true });
     return state;
@@ -536,12 +537,22 @@ window.ToeicStore = (function () {
     }
 
     if (!isPlainObject(state.trouble)) state.trouble = {};
-    if (snapshot.hasTrouble && snapshot.trouble) state.trouble[id] = JSON.parse(JSON.stringify(snapshot.trouble));
-    else delete state.trouble[id];
-
     if (!isPlainObject(state.troubleResolvedAt)) state.troubleResolvedAt = {};
-    if (snapshot.hasTroubleResolvedAt && snapshot.troubleResolvedAt) state.troubleResolvedAt[id] = snapshot.troubleResolvedAt;
-    else delete state.troubleResolvedAt[id];
+    const hadTroubleNow = Boolean(state.trouble[id]);
+    if (snapshot.hasTrouble && snapshot.trouble) {
+      state.trouble[id] = JSON.parse(JSON.stringify(snapshot.trouble));
+      state.trouble[id].lastAt = monotonicNow();
+      delete state.troubleResolvedAt[id];
+    } else {
+      delete state.trouble[id];
+      if (hadTroubleNow) {
+        state.troubleResolvedAt[id] = monotonicNow();
+      } else if (snapshot.hasTroubleResolvedAt && snapshot.troubleResolvedAt) {
+        state.troubleResolvedAt[id] = snapshot.troubleResolvedAt;
+      } else {
+        delete state.troubleResolvedAt[id];
+      }
+    }
 
     state.xp = Math.max(0, Number(snapshot.xp) || 0);
     state.streak = Math.max(0, Number(snapshot.streak) || 0);
@@ -1506,7 +1517,7 @@ window.ToeicStore = (function () {
   function resetAll() {
     const keepKey = state.settings.geminiApiKey;
     const keepTheme = state.settings.theme;
-    const now = Math.max(Date.now(), Number(state.updatedAt) || 0);
+    const now = monotonicNow();
     state = defaultState();
     state.settings.geminiApiKey = keepKey;
     state.settings.theme = keepTheme;

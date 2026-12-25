@@ -2492,6 +2492,8 @@ window.ToeicAI = (function () {
         engine: 'local-ipa',
         engineBadge: 'Bộ phân tích âm vị IPA cục bộ (Ngoại tuyến)'
       });
+      emptyReport.ungraded = true;
+      emptyReport.overallScore = 0;
       emptyReport.summary = 'Đang ngoại tuyến: SpeechRecognition không hoạt động. Hãy bật mô hình ONNX trên trình duyệt để chấm âm vị offline.';
       emptyReport.coaching = [{
         tag: 'Ngoại tuyến',
@@ -2499,6 +2501,31 @@ window.ToeicAI = (function () {
         tip: 'Trình duyệt đang ngoại tuyến nên SpeechRecognition trả về lỗi mạng. Hãy nhấn "Tải mô hình âm vị ONNX" khi có mạng một lần (chạy qua Start-TOEIC-Web.bat) để chấm IPA hoàn toàn ngoại tuyến.'
       }];
       return emptyReport;
+    }
+
+    if (!spokenText && (rec.speechRecError === 'audio-only' || rec.speechRecError === 'stop-timeout')) {
+      const fallbackReport = await gradePronunciationFromPhonemes(targetText, '', {
+        inputType: 'text',
+        resolvedTargetWords: targetWords,
+        acousticStats: rec.acousticStats,
+        confidence: 0,
+        audioUrl: rec.audioUrl || null,
+        alternatives: [],
+        spokenText: '',
+        engine: 'local-ipa',
+        engineBadge: 'Bộ phân tích âm vị IPA cục bộ'
+      });
+      fallbackReport.ungraded = true;
+      fallbackReport.overallScore = 0;
+      fallbackReport.summary = rec.speechRecError === 'stop-timeout'
+        ? 'Trình duyệt phản hồi chậm khi dừng thu âm nên chưa chấm điểm. Hãy thử đọc lại gần micro hơn hoặc bật ONNX AI.'
+        : 'Chưa nhận diện được văn bản giọng nói ở chế độ chỉ ghi âm. Hãy bật mô hình ONNX AI hoặc thử đọc lại gần micro hơn.';
+      fallbackReport.coaching = [{
+        tag: 'Chưa chấm điểm',
+        words: targetText,
+        tip: 'Lượt đọc này không bị trừ điểm hay đưa vào hàng đợi Từ hay sai. Hãy bật mô hình âm vị ONNX trên trình duyệt hoặc kiểm tra kết nối mạng / micro rồi thử lại.'
+      }];
+      return fallbackReport;
     }
 
     const report = await gradePronunciationFromPhonemes(targetText, spokenText, {

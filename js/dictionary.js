@@ -965,6 +965,11 @@ window.ToeicDictionary = (function () {
       }
     }
 
+    // Preserve previous cached dictionary entry if online refresh failed
+    if (!parsedEntry && !opts.skipCache && memoryCache[cacheKey]) {
+      return decorateResult(memoryCache[cacheKey], 'cache', toeicMatch, toeicSuggestions);
+    }
+
     // Offline / API-miss fallback to local 2,106-word TOEIC catalog
     if (toeicMatch) {
       const pair = resolveDualIpa(toeicMatch.word, toeicMatch.pos, toeicMatch.ipaUS || toeicMatch.ipa, toeicMatch.ipaUK, toeicMatch);

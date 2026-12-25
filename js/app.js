@@ -1924,7 +1924,7 @@
     const rec = Store.getState().vocab[card.id];
     const isFav = Boolean(rec?.favorite);
     const isMastered = rec?.status === 'mastered';
-    const statusBadge = !rec ? '<span class="badge badge-neutral">Chưa học</span>'
+    const statusBadge = (!rec || rec.status === 'new') ? '<span class="badge badge-neutral">Chưa học</span>'
       : isMastered ? '<span class="badge badge-success">Đã thuộc</span>'
       : '<span class="badge badge-warm">Đang học</span>';
     const requeueBadge = (isSrsMode && card._srsRequeue)
@@ -2155,7 +2155,7 @@
     const overviewPool = getOverviewWordsForSet(setObj);
     let list = [...overviewPool.words];
 
-    if (ui.listFilter === 'new') list = list.filter(w => !st[w.id]);
+    if (ui.listFilter === 'new') list = list.filter(w => !st[w.id] || st[w.id].status === 'new');
     else if (ui.listFilter === 'learning') list = list.filter(w => st[w.id]?.status === 'learning');
     else if (ui.listFilter === 'mastered') list = list.filter(w => st[w.id]?.status === 'mastered');
     else if (ui.listFilter === 'starred') list = list.filter(w => st[w.id]?.favorite);
@@ -2180,7 +2180,7 @@
           const rec = st[w.id];
           const fav = Boolean(rec?.favorite);
           const isMastered = rec?.status === 'mastered';
-          const badge = !rec ? '<span class="badge badge-neutral">Chưa học</span>'
+          const badge = (!rec || rec.status === 'new') ? '<span class="badge badge-neutral">Chưa học</span>'
             : isMastered ? '<span class="badge badge-success">Đã thuộc</span>'
             : '<span class="badge badge-warm">Đang học</span>';
           const familyNames = (w.familyIds || []).map(fid => getWordById(fid)).filter(Boolean).slice(0, 3);
@@ -5031,13 +5031,17 @@
       ui.fcWords = setId === 'saved-dict-words'
         ? getOverviewWordsForSet(setObj).words
         : [...setObj.words];
+      ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
     } else if (ui.setMode === 'srs') {
+      const wasComplete = ui.fcIndex >= (ui.fcWords || []).length;
       const validSetIds = new Set((setObj.words || []).map(w => w && w.id).filter(Boolean));
       ui.fcWords = (ui.fcWords || []).filter(w => w && validSetIds.has(w.id));
+      ui.fcIndex = wasComplete
+        ? ui.fcWords.length
+        : (ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0);
     } else {
       return;
     }
-    ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
     ui.fcFlipped = false;
     ui.fcMicResult = null;
   }
