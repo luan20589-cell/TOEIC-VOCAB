@@ -3358,6 +3358,9 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
     overflow: visible;
     padding-right: 12px;
   }
+  .mode-bar-grouped .mode-group:last-child .mode-chip-row {
+    padding-right: 40px;
+  }
   .mode-chip {
     min-height: 44px;
     padding: 6px 11px;
@@ -3376,7 +3379,7 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
     line-height: 1.25;
   }
   .fc-flip-scene {
-    height: 242px;
+    height: 272px;
   }
   .audio-status-banner {
     padding: 3px 8px;

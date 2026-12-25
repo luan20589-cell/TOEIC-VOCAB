@@ -1165,6 +1165,7 @@ window.ToeicDictionary = (function () {
     findSpellSuggestions,
     getCachedWordExamples,
     getWordExamplesWithVi,
+    translateSentenceEnToVi,
     fetchJsonWithTimeout,
     getCacheStats,
     clearCache,

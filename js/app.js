@@ -981,6 +981,7 @@
 
   function navigate(view) {
     if (dictDrawer && !dictDrawer.hidden) setDictOpen(false);
+    clearTimeout(ui._customSpkDebounce);
     flushDashScoreIfActive();
     stopAllAudio();
     clearAudioStatus();
@@ -1514,9 +1515,13 @@
     `;
 
     if (window.innerWidth <= 768) {
-      const activeChip = viewRoot.querySelector('.mode-chip.is-active');
-      if (activeChip && typeof activeChip.scrollIntoView === 'function') {
-        try { activeChip.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch (_) {}
+      const modeBar = viewRoot.querySelector('.mode-bar-grouped');
+      const activeChip = modeBar?.querySelector('.mode-chip.is-active');
+      const modeScrollKey = `${ui.activeSetId}:${ui.setMode}`;
+      if (modeBar && activeChip && ui._lastScrolledModeKey !== modeScrollKey) {
+        ui._lastScrolledModeKey = modeScrollKey;
+        const targetLeft = Math.max(0, activeChip.offsetLeft - (modeBar.clientWidth - activeChip.offsetWidth) / 2);
+        modeBar.scrollLeft = targetLeft;
       }
     }
   }
@@ -2978,24 +2983,28 @@
 
     const spkScopeLabel = ui.batchPoolScope === 'today' ? `Lô hôm nay (${ui.spkItems.length} từ)` : `Cả chủ đề (${ui.spkItems.length} từ)`;
     let sentenceViHtml = '';
-    if (!isWordStage) {
+    if (!isWordStage && t.example) {
+      const normEx = String(t.example).trim().toLowerCase();
       const exEntry = ui.fcExamplesMap[t.id];
       const cachedEx = (!exEntry && Dictionary?.getCachedWordExamples) ? Dictionary.getCachedWordExamples(t.word) : null;
       const exList = exEntry?.items || cachedEx || [];
-      const matchedEx = exList.find(x => x.en && t.example && x.en.trim().toLowerCase() === t.example.trim().toLowerCase()) || exList[0];
-      if (matchedEx?.vi) {
-        sentenceViHtml = `<div class="fc-example-vi" style="margin-top:4px;">${esc(matchedEx.vi)}</div>`;
-      } else if (!exEntry || (!exEntry.attempted && !exEntry.loading)) {
-        setTimeout(() => {
-          ensureCardExamples(t);
-          if (Dictionary?.getWordExamplesWithVi) {
-            Dictionary.getWordExamplesWithVi(t.word, t.example).then(() => {
-              if (ui.view === 'set' && ui.setMode === 'speaking' && ui.spkStage === 'sentence' && ui.spkItems[ui.spkIndex]?.id === t.id) {
-                render();
-              }
-            }).catch(() => {});
+      const exactMatch = exList.find(x => x && x.en && String(x.en).trim().toLowerCase() === normEx && x.vi);
+      const exKey = `${t.id}::ex`;
+      const dedicatedEx = ui.fcExamplesMap[exKey];
+      const resolvedVi = exactMatch?.vi || dedicatedEx?.vi || '';
+
+      if (resolvedVi) {
+        sentenceViHtml = `<div class="fc-example-vi" style="margin-top:4px;">${esc(resolvedVi)}</div>`;
+      } else if (!dedicatedEx && Dictionary && typeof Dictionary.translateSentenceEnToVi === 'function') {
+        ui.fcExamplesMap[exKey] = { loading: true, attempted: false, vi: '' };
+        Dictionary.translateSentenceEnToVi(t.example).then(viText => {
+          ui.fcExamplesMap[exKey] = { loading: false, attempted: true, vi: viText || '' };
+          if (viText && ui.view === 'set' && ui.setMode === 'speaking' && ui.spkStage === 'sentence' && ui.spkItems[ui.spkIndex]?.id === t.id) {
+            render();
           }
-        }, 0);
+        }).catch(() => {
+          ui.fcExamplesMap[exKey] = { loading: false, attempted: true, vi: '' };
+        });
       }
     }
     return `
@@ -3062,6 +3071,7 @@
      ======================================================================== */
   let customSpkReqId = 0;
   async function loadCustomSpeakingIPA(text) {
+    clearTimeout(ui._customSpkDebounce);
     const clean = String(text || '').trim();
     if (!clean) return;
     const reqId = ++customSpkReqId;
@@ -3145,7 +3155,7 @@
           </div>
         </form>
 
-        ${studioDualHtml ? `<div id="studio-dual-ipa" style="margin-top: var(--space-3);">${studioDualHtml}</div>` : ''}
+        <div id="studio-dual-ipa" style="margin-top: var(--space-3);">${studioDualHtml}</div>
 
         ${renderAudioStatusSlot()}
 
@@ -3171,7 +3181,7 @@
           </div>
         ` : '<div id="studio-ipa-breakdown"></div>'}
 
-        ${ui.customSpkResult ? renderDetailedSpeakingReport(ui.customSpkResult, ui.customSpkText, { resolvedWords: ui.customSpkResolved }) : ''}
+        <div id="studio-spk-report">${ui.customSpkResult ? renderDetailedSpeakingReport(ui.customSpkResult, ui.customSpkText, { resolvedWords: ui.customSpkResolved }) : ''}</div>
       </section>
 
       ${renderSpeakingHistorySection()}
@@ -5065,6 +5075,12 @@
      MAIN RENDER & EVENT HANDLERS
      ======================================================================== */
   function render() {
+    const nextViewKey = `${ui.view}:${ui.view === 'set' ? `${ui.activeSetId}:${ui.setMode}` : ''}`;
+    const sameView = ui._lastRenderedViewKey === nextViewKey;
+    const prevScrollY = sameView ? (window.scrollY || window.pageYOffset || 0) : 0;
+    const prevModeBarScrollLeft = sameView ? (viewRoot.querySelector('.mode-bar-grouped')?.scrollLeft ?? null) : null;
+    ui._lastRenderedViewKey = nextViewKey;
+
     updateChrome();
     if (ui.view === 'home') renderHome();
     else if (ui.view === 'set') renderSetWorkspace();
@@ -5075,6 +5091,16 @@
     else if (ui.view === 'pairs') renderPairsLab();
     else if (ui.view === 'trouble') renderTroubleDrill();
     else if (ui.view === 'settings') renderSettings();
+
+    if (sameView) {
+      if (prevModeBarScrollLeft !== null) {
+        const nextModeBar = viewRoot.querySelector('.mode-bar-grouped');
+        if (nextModeBar) nextModeBar.scrollLeft = prevModeBarScrollLeft;
+      }
+      if (prevScrollY > 0 && Math.abs((window.scrollY || window.pageYOffset || 0) - prevScrollY) > 2) {
+        window.scrollTo({ top: prevScrollY, behavior: 'auto' });
+      }
+    }
   }
 
   document.querySelectorAll('.nav-item').forEach(btn => {
@@ -5972,6 +5998,7 @@
       return;
     }
     if (act === 'custom-spk-record') {
+      clearTimeout(ui._customSpkDebounce);
       const ta = document.getElementById('custom-spk-input');
       const txt = (ta ? ta.value : ui.customSpkText).trim();
       if (!txt) { showToast('Hãy nhập từ, cụm từ hoặc câu để đọc.'); return; }
@@ -6574,7 +6601,16 @@
       ui.customSpkText = e.target.value;
       clearTimeout(ui._customSpkDebounce);
       const snapshotText = ui.customSpkText.trim();
-      if (snapshotText) {
+      if (!snapshotText) {
+        ui.customSpkResolved = null;
+        ui.customSpkResult = null;
+        const dualSlot = document.getElementById('studio-dual-ipa');
+        if (dualSlot) dualSlot.innerHTML = '';
+        const bdSlot = document.getElementById('studio-ipa-breakdown');
+        if (bdSlot) bdSlot.innerHTML = '';
+        const repSlot = document.getElementById('studio-spk-report');
+        if (repSlot) repSlot.innerHTML = '';
+      } else {
         ui._customSpkDebounce = setTimeout(async () => {
           if (ui.view !== 'speaking-studio' || ui.customSpkText.trim() !== snapshotText) return;
           try {
@@ -6582,6 +6618,8 @@
             if (ui.view !== 'speaking-studio' || ui.customSpkText.trim() !== snapshotText) return;
             ui.customSpkResolved = resolved;
             ui.customSpkResult = null;
+            const repSlot = document.getElementById('studio-spk-report');
+            if (repSlot) repSlot.innerHTML = '';
             const dualSlot = document.getElementById('studio-dual-ipa');
             if (dualSlot) {
               const joined = Array.isArray(resolved) && resolved.length
@@ -6667,7 +6705,6 @@
         const aioEl = document.getElementById('aio-flip-card');
         if (aioEl) {
           aioEl.classList.toggle('is-flipped', ui.aioFlipped);
-          aioEl.setAttribute('aria-pressed', String(ui.aioFlipped));
           if (ui.aioFlipped && ui.aioCurrentWord) ensureCardExamples(ui.aioCurrentWord);
         } else {
           render();
