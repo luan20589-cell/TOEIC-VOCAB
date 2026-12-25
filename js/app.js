@@ -442,15 +442,34 @@
     let reqId = dictAudioReqId;
     if (audioUrl && typeof Audio !== 'undefined') {
       let audio = null;
+      let playTimeout = null;
+      const clearPlayTimer = () => {
+        if (playTimeout) {
+          clearTimeout(playTimeout);
+          playTimeout = null;
+        }
+      };
       try {
         stopAllAudio();
         reqId = ++dictAudioReqId;
         audio = new Audio(audioUrl);
         activeDictAudio = audio;
-        audio.addEventListener('ended', () => { if (activeDictAudio === audio) activeDictAudio = null; }, { once: true });
-        audio.addEventListener('error', () => { if (activeDictAudio === audio) activeDictAudio = null; }, { once: true });
-        await audio.play();
-        if (reqId !== dictAudioReqId) return;
+        audio.addEventListener('ended', () => { clearPlayTimer(); if (activeDictAudio === audio) activeDictAudio = null; }, { once: true });
+        audio.addEventListener('error', () => { clearPlayTimer(); if (activeDictAudio === audio) activeDictAudio = null; }, { once: true });
+        await Promise.race([
+          Promise.resolve(audio.play()),
+          new Promise((_, reject) => {
+            playTimeout = setTimeout(() => {
+              try { audio.pause(); audio.src = ''; } catch (_) {}
+              reject(new Error('Dictionary audio timeout'));
+            }, 5000);
+          })
+        ]);
+        clearPlayTimer();
+        if (reqId !== dictAudioReqId) {
+          try { audio.pause(); audio.src = ''; } catch (_) {}
+          return;
+        }
         ui.audioStatus = {
           played: true,
           verifiedHuman: true,
@@ -466,7 +485,11 @@
         syncAudioStatusBanners();
         return;
       } catch (_) {
-        if (audio && activeDictAudio === audio) activeDictAudio = null;
+        clearPlayTimer();
+        if (audio) {
+          try { audio.pause(); audio.src = ''; } catch (_e) {}
+          if (activeDictAudio === audio) activeDictAudio = null;
+        }
         // A newer click (or stopAllAudio) superseded this request: never fall back over it
         if (reqId !== dictAudioReqId) return;
         // Fallback smoothly to ToeicTTS.speak
@@ -6144,11 +6167,12 @@
   });
 
   if (window.ToeicSync) {
-    let prevSyncStatus = '';
+    let lastAppliedSeq = Number(window.ToeicSync.getStatus?.().remoteAppliedSeq) || 0;
     window.ToeicSync.onChange(snap => {
       updateSyncBadge();
-      const becameSynced = snap.status === 'synced' && prevSyncStatus !== 'synced';
-      prevSyncStatus = snap.status;
+      const nextSeq = Number(snap?.remoteAppliedSeq) || 0;
+      const hasRemoteUpdate = nextSeq > lastAppliedSeq;
+      if (hasRemoteUpdate) lastAppliedSeq = nextSeq;
       const ae = document.activeElement;
       const isTyping = Boolean(ae && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName));
       const isMicBusy = Boolean(
@@ -6159,10 +6183,13 @@
         ui.customSpkRecording || ui.customSpkGrading
       );
       const isDashLive = ui.view === 'set' && ui.setMode === 'dash' && ui.dashActive && !ui.dashOver;
-      if (becameSynced && ['home', 'settings', 'mysets', 'srs', 'trouble', 'set'].includes(ui.view)) {
+      if (hasRemoteUpdate && ['home', 'settings', 'mysets', 'srs', 'trouble', 'set'].includes(ui.view)) {
         if (!isTyping && !isMicBusy && !isDashLive) {
-          if (ui.view === 'srs') initGlobalSRS({ autoSpeak: false });
-          else if (ui.view === 'trouble') initTroubleSession();
+          if (ui.view === 'srs' && ui.fcIndex === 0 && !ui.fcFlipped) {
+            initGlobalSRS({ autoSpeak: false });
+          } else if (ui.view === 'trouble' && ui.troubleIndex === 0 && ui.troubleSelected === null && !ui.troubleResult) {
+            initTroubleSession();
+          }
           render();
         }
       } else if (ui.view === 'settings' && !isTyping) {

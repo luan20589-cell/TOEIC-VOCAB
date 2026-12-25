@@ -12,11 +12,18 @@ window.ToeicSync = (function () {
   let status = 'idle'; // idle | offline | syncing | synced | error
   let lastSyncedAt = 0;
   let lastError = '';
+  let remoteAppliedSeq = 0;
   let pushTimer = null;
   let activeSync = null;
   let pendingPush = false;
   let initialized = false;
   const listeners = new Set();
+
+  function stateFingerprint(rawState) {
+    const clean = stripSecrets(rawState);
+    delete clean.updatedAt;
+    return JSON.stringify(clean);
+  }
 
   function getLastSyncUserId() {
     try { return localStorage.getItem(LAST_SYNC_UID_KEY) || ''; } catch (_) { return ''; }
@@ -52,7 +59,8 @@ window.ToeicSync = (function () {
       user: user ? { id: user.id, email: user.email || '' } : null,
       status,
       lastSyncedAt,
-      lastError
+      lastError,
+      remoteAppliedSeq
     };
   }
 
@@ -139,8 +147,11 @@ window.ToeicSync = (function () {
     const locV = isPlainObject(loc.vocab) ? loc.vocab : {};
     const remV = isPlainObject(rem.vocab) ? rem.vocab : {};
     new Set([...Object.keys(locV), ...Object.keys(remV)]).forEach(id => {
-      if (locV[id] && remV[id]) vocab[id] = mergeVocabRecord(locV[id], remV[id]);
-      else vocab[id] = Object.assign({}, locV[id] || remV[id]);
+      const mergedRec = (locV[id] && remV[id])
+        ? mergeVocabRecord(locV[id], remV[id])
+        : Object.assign({}, locV[id] || remV[id]);
+      if (maxReset > 0 && (Number(mergedRec.updatedAt) || 0) <= maxReset) return;
+      vocab[id] = mergedRec;
     });
 
     const masteredLog = {};
@@ -150,7 +161,7 @@ window.ToeicSync = (function () {
       const mergedIds = Array.from(new Set([
         ...(Array.isArray(locMLog[k]) ? locMLog[k] : []),
         ...(Array.isArray(remMLog[k]) ? remMLog[k] : [])
-      ].filter(id => typeof id === 'string' && id && (!vocab[id] || vocab[id].status === 'mastered'))));
+      ].filter(id => typeof id === 'string' && id && vocab[id] && vocab[id].status === 'mastered')));
       if (mergedIds.length) masteredLog[k] = mergedIds;
     });
 
@@ -161,8 +172,10 @@ window.ToeicSync = (function () {
       const rec = (locT[id] && remT[id])
         ? Object.assign({}, (Number(remT[id].lastAt) || 0) > (Number(locT[id].lastAt) || 0) ? remT[id] : locT[id])
         : Object.assign({}, locT[id] || remT[id]);
+      const recLastAt = Number(rec.lastAt) || 0;
+      if (maxReset > 0 && recLastAt <= maxReset) return;
       const resolvedTs = Number(troubleResolvedAt[id]) || 0;
-      if (resolvedTs > 0 && resolvedTs >= (Number(rec.lastAt) || 0)) return;
+      if (resolvedTs > 0 && resolvedTs >= recLastAt) return;
       trouble[id] = rec;
     });
 
@@ -170,8 +183,9 @@ window.ToeicSync = (function () {
     const mergeSet = s => {
       if (!isPlainObject(s) || !s.id || !Array.isArray(s.words)) return;
       if (s.id !== 'saved-dict-words') {
-        const delTs = Number(deletedCustomSetIds[s.id]) || 0;
         const setTs = Number(s.updatedAt || s.createdAt) || 0;
+        if (maxReset > 0 && setTs <= maxReset) return;
+        const delTs = Number(deletedCustomSetIds[s.id]) || 0;
         if (delTs > 0 && delTs >= setTs) return;
       }
       const prev = setsMap.get(s.id);
@@ -196,8 +210,9 @@ window.ToeicSync = (function () {
     const savedDict = setsMap.get('saved-dict-words');
     if (savedDict && Array.isArray(savedDict.words)) {
       savedDict.words = savedDict.words.filter(w => {
-        const delTs = Number(deletedSavedDictWords[w.id]) || 0;
         const savedTs = Number(w.savedAt) || 0;
+        if (maxReset > 0 && savedTs <= maxReset) return false;
+        const delTs = Number(deletedSavedDictWords[w.id]) || 0;
         return !(delTs > 0 && delTs >= savedTs);
       });
       savedDict.count = savedDict.words.length;
@@ -319,10 +334,14 @@ window.ToeicSync = (function () {
         if (fetchErr) throw fetchErr;
 
         const localState = Store.getState();
+        const beforeFp = stateFingerprint(localState);
         const remoteState = data && isPlainObject(data.state) ? data.state : null;
         if (remoteState) {
           const merged = mergeStates(localState, remoteState);
           Store.replaceStateSilent(merged);
+          if (stateFingerprint(Store.getState()) !== beforeFp) {
+            remoteAppliedSeq += 1;
+          }
         }
 
         const clean = stripSecrets(Store.getState());
@@ -371,6 +390,7 @@ window.ToeicSync = (function () {
         if (error) throw error;
 
         const localState = Store.getState();
+        const beforeFp = stateFingerprint(localState);
         const remoteState = data && isPlainObject(data.state) ? data.state : null;
         const prevUid = getLastSyncUserId();
         const switchedAccount = Boolean(prevUid && prevUid !== user.id);
@@ -383,9 +403,13 @@ window.ToeicSync = (function () {
             const keepTheme = localState?.settings?.theme || 'dark';
             Store.replaceStateSilent({ settings: { theme: keepTheme }, updatedAt: Date.now() });
           }
+          remoteAppliedSeq += 1;
         } else if (remoteState) {
           const merged = mergeStates(localState, remoteState);
           Store.replaceStateSilent(merged);
+          if (stateFingerprint(Store.getState()) !== beforeFp) {
+            remoteAppliedSeq += 1;
+          }
         }
 
         const clean = stripSecrets(Store.getState());
@@ -453,6 +477,7 @@ window.ToeicSync = (function () {
 
   async function signOut() {
     if (pushTimer) { clearTimeout(pushTimer); pushTimer = null; }
+    pendingPush = false;
     if (!client) { user = null; status = 'idle'; emit(); return { ok: true }; }
     try {
       await client.auth.signOut();

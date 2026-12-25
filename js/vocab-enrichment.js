@@ -949,13 +949,13 @@
     'bring (someone) in': [{ sentence: 'Management decided to ______ an external auditor to review the accounts.', blankWord: 'Bring (someone) in', hintPos: 'v', hintVi: 'Mời hoặc đưa ai vào' }],
     'be in charge of': [{ sentence: 'Ms. Lin will ______ the logistics team during the conference.', blankWord: 'Be in charge of', hintPos: 'v', hintVi: 'Chịu trách nhiệm về' }],
     'stay on top of': [{ sentence: 'Project coordinators must ______ daily supplier updates.', blankWord: 'Stay on top of', hintPos: 'v', hintVi: 'Theo sát, kiểm soát tốt' }],
-    'be made of': [{ sentence: 'These reusable shipping crates ______ recycled aluminum.', blankWord: 'Be made of', hintPos: 'v', hintVi: 'Được làm từ' }],
+    'be made of': [{ sentence: 'These reusable shipping crates will ______ recycled aluminum.', blankWord: 'Be made of', hintPos: 'v', hintVi: 'Được làm từ' }],
     'be aware of': [{ sentence: 'All staff should ______ the updated evacuation procedures.', blankWord: 'Be aware of', hintPos: 'v', hintVi: 'Nhận thức được, biết về' }],
     'come up with': [{ sentence: 'The design group needs to ______ a cost-effective packaging idea.', blankWord: 'Come up with', hintPos: 'v', hintVi: 'Đưa ra, nghĩ ra' }],
     'bring together': [{ sentence: 'The annual summit will ______ industry leaders from twelve countries.', blankWord: 'Bring together', hintPos: 'v', hintVi: 'Tập hợp, kết nối' }],
     'commensurate with': [{ sentence: 'We offer a competitive salary ______ your professional experience.', blankWord: 'Commensurate with', hintPos: 'adj', hintVi: 'Tương xứng với' }],
     'keep up with': [{ sentence: 'Technicians attend workshops to ______ new diagnostic tools.', blankWord: 'Keep up with', hintPos: 'v', hintVi: 'Theo kịp, cập nhật theo' }],
-    'look up to somebody': [{ sentence: 'Junior analysts ______ senior mentors for career guidance.', blankWord: 'Look up to somebody', hintPos: 'v', hintVi: 'Tôn trọng, ngưỡng mộ ai đó' }],
+    'look up to somebody': [{ sentence: 'Junior analysts often ______ for career guidance and inspiration.', blankWord: 'Look up to somebody', hintPos: 'v', hintVi: 'Tôn trọng, ngưỡng mộ ai đó' }],
     'apply for': [{ sentence: 'Qualified candidates are encouraged to ______ the senior accountant position.', blankWord: 'Apply for', hintPos: 'v', hintVi: 'Ứng tuyển vào' }],
     'follow up': [{ sentence: 'Please ______ with the vendor if the invoice does not arrive today.', blankWord: 'Follow up', hintPos: 'v', hintVi: 'Theo dõi, liên hệ lại' }],
     'call in': [{ sentence: 'The clinic had to ______ an extra nurse during peak hours.', blankWord: 'Call in', hintPos: 'v', hintVi: 'Gọi đến, yêu cầu có mặt' }],
@@ -975,7 +975,7 @@
     'build up': [{ sentence: 'Consistent quality helped us ______ a loyal customer base.', blankWord: 'Build up', hintPos: 'phr v', hintVi: 'Tích lũy, xây dựng dần' }],
     'pull out': [{ sentence: 'Two major investors decided to ______ when costs exceeded forecasts.', blankWord: 'Pull out', hintPos: 'phr v', hintVi: 'Rút khỏi dự án' }],
     'dispose of': [{ sentence: 'Hospital staff must ______ medical waste according to guidelines.', blankWord: 'Dispose of', hintPos: 'v', hintVi: 'Loại bỏ, xử lý' }],
-    'specialize in': [{ sentence: 'Our consulting firm ______ supply-chain optimization.', blankWord: 'Specialize in', hintPos: 'v', hintVi: 'Chuyên về' }],
+    'specialize in': [{ sentence: 'Our consulting teams ______ supply-chain optimization.', blankWord: 'Specialize in', hintPos: 'v', hintVi: 'Chuyên về' }],
     'subscribe to': [{ sentence: 'More than 50,000 readers ______ our weekly business newsletter.', blankWord: 'Subscribe to', hintPos: 'v', hintVi: 'Đăng ký nhận' }],
     'deal with': [{ sentence: 'Customer service representatives ______ billing inquiries every day.', blankWord: 'Deal with', hintPos: 'v', hintVi: 'Giải quyết, xử lý' }],
     'check in': [{ sentence: 'Passengers may ______ online 24 hours before departure.', blankWord: 'Check in', hintPos: 'v', hintVi: 'Làm thủ tục' }],
@@ -1120,7 +1120,7 @@
       ],
       adj: [
         'This ______ detail is essential for our quarterly plan.',
-        'Management requested a ______ summary before the noon call.'
+        'Management requested a very ______ summary before the noon call.'
       ],
       adv: [
         'All staff members should review the guidelines ______ before submitting.',
@@ -1245,7 +1245,7 @@
       answer,
       acceptedAnswers,
       options,
-      example: wordItem.example || stem.replace('______', noParen || answer),
+      example: wordItem.example || stem.replace(/______/g, noParen || answer),
       explain: `${rawWord} (${wordItem.pos || 'word'}): ${wordItem.meaning || ''}`
     };
   }

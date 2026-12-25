@@ -81,6 +81,7 @@
       const vocabStateBackup = localStorage.getItem('toeic_vocab_v1');
       const legacyStateBackup = localStorage.getItem(LEGACY_STORAGE_KEY);
       const fullDictCacheBackup = localStorage.getItem('toeic_full_dict_cache_v1');
+      const examplesCacheBackup = localStorage.getItem('toeic_fc_examples_cache_v1');
       const audioCacheBackup = localStorage.getItem('toeic_dict_audio_cache_v2');
       const storeExportBackup = window.ToeicStore.exportJson();
       const origStoreRef = window.ToeicStore;
@@ -1517,6 +1518,75 @@
           elapsedMs < 800 &&
           queriedExampleUrl.endsWith('/bring%20in') &&
           Array.isArray(parenExamples) && parenExamples.length === 2);
+
+        // 16f. mergeStates with both sides having updatedAt > maxReset still purges pre-reset vocab/trouble/customSets/savedDict
+        const rTime = tBase + 10000;
+        const mergedOfflineAfterReset = window.ToeicSync.mergeStates(
+          {
+            resetAt: rTime,
+            updatedAt: rTime + 1000,
+            vocab: {
+              'w_fresh_a': { status: 'mastered', reps: 2, updatedAt: rTime + 500 }
+            },
+            trouble: {},
+            customSets: [],
+            settings: { geminiApiKey: 'keep-local' }
+          },
+          {
+            resetAt: 0,
+            updatedAt: rTime + 2000, // offline device studied 1 new word AFTER resetAt while still holding stale pre-reset records
+            vocab: {
+              'w_stale_old': { status: 'mastered', reps: 5, updatedAt: rTime - 3000 },
+              'w_fresh_b': { status: 'learning', reps: 1, updatedAt: rTime + 1500 }
+            },
+            trouble: {
+              'w_stale_trouble': { score: 4, lastAt: rTime - 2000 },
+              'w_fresh_trouble': { score: 2, lastAt: rTime + 1500 }
+            },
+            customSets: [
+              { id: 'custom-stale', title: 'Stale Set', isCustom: true, createdAt: rTime - 4000, words: [{ id: 'sw1', word: 'Old', meaning: 'Cũ' }] },
+              { id: 'custom-fresh', title: 'Fresh Set', isCustom: true, createdAt: rTime + 1200, words: [{ id: 'fw1', word: 'New', meaning: 'Mới' }] },
+              {
+                id: 'saved-dict-words',
+                title: 'Saved',
+                isCustom: true,
+                isSavedDict: true,
+                count: 2,
+                words: [
+                  { id: 'dict_old', word: 'Old', meaning: 'Cũ', savedAt: rTime - 5000 },
+                  { id: 'dict_new', word: 'New', meaning: 'Mới', savedAt: rTime + 1800 }
+                ]
+              }
+            ],
+            settings: {}
+          }
+        );
+        const postResetSaved = (mergedOfflineAfterReset.customSets || []).find(s => s.id === 'saved-dict-words');
+        assert('16f ResetAt Partial Merge: offline device activity after resetAt keeps post-reset records & purges pre-reset vocab/trouble/sets/savedDict',
+          Boolean(mergedOfflineAfterReset.vocab['w_fresh_a']) &&
+          Boolean(mergedOfflineAfterReset.vocab['w_fresh_b']) &&
+          !mergedOfflineAfterReset.vocab['w_stale_old'] &&
+          Boolean(mergedOfflineAfterReset.trouble['w_fresh_trouble']) &&
+          !mergedOfflineAfterReset.trouble['w_stale_trouble'] &&
+          (mergedOfflineAfterReset.customSets || []).some(s => s.id === 'custom-fresh') &&
+          !(mergedOfflineAfterReset.customSets || []).some(s => s.id === 'custom-stale') &&
+          Boolean(postResetSaved && postResetSaved.words.length === 1 && postResetSaved.words[0].id === 'dict_new') &&
+          typeof window.ToeicSync.getStatus().remoteAppliedSeq === 'number');
+
+        // 16g. Curated CLOZE_BANK sentences for "be made of", "specialize in", "look up to somebody" form valid English
+        const clozeBank = window.TOEIC_CLOZE_BANK || {};
+        const fillCloze = key => {
+          const entry = Array.isArray(clozeBank[key]) ? clozeBank[key][0] : null;
+          if (!entry) return '';
+          return entry.sentence.replace(/______/g, String(entry.blankWord || key).toLowerCase());
+        };
+        const filledMadeOf = fillCloze('be made of');
+        const filledSpec = fillCloze('specialize in');
+        const filledLookUp = fillCloze('look up to somebody');
+        assert('16g Cloze Grammar: be made of, specialize in, look up to somebody produce grammatical sentences',
+          filledMadeOf === 'These reusable shipping crates will be made of recycled aluminum.' &&
+          filledSpec === 'Our consulting teams specialize in supply-chain optimization.' &&
+          filledLookUp === 'Junior analysts often look up to somebody for career guidance and inspiration.');
       } finally {
         Storage.prototype.setItem = origSetItem;
         window.fetch = origFetch;
@@ -1539,6 +1609,9 @@
 
         if (fullDictCacheBackup === null) localStorage.removeItem('toeic_full_dict_cache_v1');
         else localStorage.setItem('toeic_full_dict_cache_v1', fullDictCacheBackup);
+
+        if (examplesCacheBackup === null) localStorage.removeItem('toeic_fc_examples_cache_v1');
+        else localStorage.setItem('toeic_fc_examples_cache_v1', examplesCacheBackup);
 
         if (audioCacheBackup === null) localStorage.removeItem('toeic_dict_audio_cache_v2');
         else localStorage.setItem('toeic_dict_audio_cache_v2', audioCacheBackup);
