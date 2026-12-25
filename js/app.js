@@ -982,6 +982,8 @@
   function navigate(view) {
     if (dictDrawer && !dictDrawer.hidden) setDictOpen(false);
     clearTimeout(ui._customSpkDebounce);
+    customSpkReqId++;
+    ui.customSpkLoadingIpa = false;
     flushDashScoreIfActive();
     stopAllAudio();
     clearAudioStatus();
@@ -1572,15 +1574,18 @@
     if (slotNow && slotNow.dataset.wordId === card.id) slotNow.innerHTML = renderBackExamplesInner(card);
 
     Dictionary.getWordExamplesWithVi(card.word, card.example).then(items => {
-      ui.fcExamplesMap[card.id] = { loading: false, attempted: true, items };
+      const isOff = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const hasVi = Array.isArray(items) && items.some(it => it && it.vi);
+      ui.fcExamplesMap[card.id] = { loading: false, attempted: !(isOff && !hasVi), items };
       const slot = document.getElementById('fc-back-examples');
       if (slot && slot.dataset.wordId === card.id) {
         slot.innerHTML = renderBackExamplesInner(card);
       }
     }).catch(() => {
       if (ui.fcExamplesMap[card.id]) {
+        const isOff = typeof navigator !== 'undefined' && navigator.onLine === false;
         ui.fcExamplesMap[card.id].loading = false;
-        ui.fcExamplesMap[card.id].attempted = true;
+        ui.fcExamplesMap[card.id].attempted = !isOff;
       }
     });
   }
@@ -2997,9 +3002,15 @@
       const resolvedVi = exactMatch?.vi || dedicatedEx?.vi || '';
 
       sentenceViHtml = `<div id="spk-sentence-vi" data-word-id="${esc(t.id)}" class="fc-example-vi" style="margin-top:4px;">${resolvedVi ? esc(resolvedVi) : ''}</div>`;
-      if (!resolvedVi && !dedicatedEx && Dictionary && typeof Dictionary.translateSentenceEnToVi === 'function') {
+      const isOffNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (!resolvedVi && !isOffNow && !dedicatedEx && Dictionary && typeof Dictionary.translateSentenceEnToVi === 'function') {
         ui.fcExamplesMap[exKey] = { loading: true, attempted: false, vi: '' };
         Dictionary.translateSentenceEnToVi(t.example).then(viText => {
+          const isOffDone = typeof navigator !== 'undefined' && navigator.onLine === false;
+          if (!viText && isOffDone) {
+            delete ui.fcExamplesMap[exKey];
+            return;
+          }
           ui.fcExamplesMap[exKey] = { loading: false, attempted: true, vi: viText || '' };
           if (viText && ui.view === 'set' && ui.setMode === 'speaking' && ui.spkStage === 'sentence' && ui.spkItems[ui.spkIndex]?.id === t.id) {
             const slot = document.getElementById('spk-sentence-vi');
@@ -3008,7 +3019,9 @@
             }
           }
         }).catch(() => {
-          ui.fcExamplesMap[exKey] = { loading: false, attempted: true, vi: '' };
+          const isOffErr = typeof navigator !== 'undefined' && navigator.onLine === false;
+          if (isOffErr) delete ui.fcExamplesMap[exKey];
+          else ui.fcExamplesMap[exKey] = { loading: false, attempted: true, vi: '' };
         });
       }
     }
@@ -3784,6 +3797,7 @@
     ui.dictMicWord = '';
     ui.dictMicRecording = false;
     ui.dictMicGrading = false;
+    const reqId = ++fullDictReqId;
 
     if (!query) {
       ui.fullDictResult = null;
@@ -3794,8 +3808,6 @@
       if (ui.view === 'dictionary') render();
       return;
     }
-
-    const reqId = ++fullDictReqId;
 
     // Vietnamese query: return local TOEIC English word matches directly, never English TTS / failed history
     if (isVietnameseText(query)) {
@@ -3877,6 +3889,8 @@
           const resultsEl = document.getElementById('full-dict-results');
           if (resultsEl && document.activeElement?.id === 'full-dict-input') {
             resultsEl.innerHTML = renderFullDictionaryResultHtml();
+            const histSlot = document.getElementById('full-dict-history-slot');
+            if (histSlot) histSlot.innerHTML = renderFullDictHistoryHtml();
           } else {
             render({ scrollTop: true });
           }
@@ -4106,8 +4120,20 @@
     return resultHtml;
   }
 
-  function renderFullDictionary() {
+  function renderFullDictHistoryHtml() {
     const history = Store.getDictHistory ? Store.getDictHistory() : [];
+    if (!history.length) return '';
+    return `
+      <div class="dict-history-row" aria-label="Từ vừa tra gần đây">
+        <span class="mini-label">Gần đây:</span>
+        ${history.slice(0, 10).map(h => `
+          <button class="filter-pill" type="button" data-action="lookup-in-dict" data-query="${esc(h)}">${esc(h)}</button>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function renderFullDictionary() {
     const suggestions = ui.fullDictSuggestions || [];
     const resultHtml = renderFullDictionaryResultHtml();
 
@@ -4138,14 +4164,7 @@
           ` : ''}
         </div>
 
-        ${history.length ? `
-          <div class="dict-history-row" aria-label="Từ vừa tra gần đây">
-            <span class="mini-label">Gần đây:</span>
-            ${history.slice(0, 10).map(h => `
-              <button class="filter-pill" type="button" data-action="lookup-in-dict" data-query="${esc(h)}">${esc(h)}</button>
-            `).join('')}
-          </div>
-        ` : ''}
+        <div id="full-dict-history-slot">${renderFullDictHistoryHtml()}</div>
 
         ${renderAiEngineSlot()}
 
@@ -5779,7 +5798,7 @@
           card.scored = true;
           ui.troubleScore++;
         }
-        recordPronunciationOutcome(w.word, report, w.id, { reviewVocab: false, reviewGoodThreshold: 80 });
+        recordPronunciationOutcome(w.word, report, w.id, { resolveThreshold: 70 });
       } catch (err) {
         if (sess !== micSessionId) return;
         showToast(formatMicError(err));
@@ -6340,11 +6359,10 @@
       render(); return;
     }
     if (act === 'clear-dict-cache') {
-      if (Dictionary?.clearCache) {
-        Dictionary.clearCache();
-        showToast('Đã xóa bộ nhớ đệm từ điển Anh-Việt.');
-        render();
-      }
+      if (Dictionary?.clearCache) Dictionary.clearCache();
+      if (TTS?.clearCache) TTS.clearCache();
+      showToast('Đã xóa bộ nhớ đệm Từ điển và Audio.');
+      render();
       return;
     }
     if (act === 'sync-signin' || act === 'sync-signup') {
@@ -6452,8 +6470,17 @@
         showToast('Dịch vụ đồng bộ chưa sẵn sàng.');
         return;
       }
-      const res = await window.ToeicSync.signIn(email, password);
-      showToast(res.ok ? 'Đã đăng nhập và đồng bộ dữ liệu!' : (res.error || 'Không thể đăng nhập.'));
+      const submitBtn = e.target.querySelector('button[type="submit"]');
+      const signupBtn = e.target.querySelector('[data-action="sync-signup"]');
+      if (submitBtn) submitBtn.disabled = true;
+      if (signupBtn) signupBtn.disabled = true;
+      try {
+        const res = await window.ToeicSync.signIn(email, password);
+        showToast(res.ok ? 'Đã đăng nhập và đồng bộ dữ liệu!' : (res.error || 'Không thể đăng nhập.'));
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+        if (signupBtn) signupBtn.disabled = false;
+      }
       render();
       return;
     }
@@ -6618,6 +6645,12 @@
       }
     } else if (e.target.id === 'custom-spk-input') {
       customSpkReqId++;
+      ui.customSpkLoadingIpa = false;
+      const spkSubmitBtn = document.querySelector('#custom-spk-form button[type="submit"]');
+      if (spkSubmitBtn) {
+        spkSubmitBtn.disabled = false;
+        spkSubmitBtn.textContent = 'Tra & Phân tích IPA';
+      }
       ui.customSpkText = e.target.value;
       clearTimeout(ui._customSpkDebounce);
       const snapshotText = ui.customSpkText.trim();
@@ -6828,9 +6861,14 @@
     }
   });
 
-  // Auto-pause active timed games (Word Dash / Match) when leaving the browser tab
+  // Auto-pause active timed games (Word Dash / Match) and Flashcard AutoPlay when leaving the browser tab
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
+      if (ui.fcAutoPlay) {
+        clearAutoPlay();
+        stopAllAudio();
+        render();
+      }
       if (ui.view === 'set' && ui.setMode === 'dash' && ui.dashActive && !ui.dashOver && !ui.dashPaused) {
         ui.dashPaused = true;
         clearDashTimer();

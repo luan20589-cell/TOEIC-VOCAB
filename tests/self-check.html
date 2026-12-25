@@ -16,17 +16,17 @@
   <div id="results">Đang chạy kiểm tra...</div>
 
   <!-- TOEIC VOCAB Static Modules (strict SPEC.md load order) -->
-  <script src="../js/vocab-sets-1.js?v=20261225j"></script>
-  <script src="../js/vocab-sets-2.js?v=20261225j"></script>
-  <script src="../js/vocab-sets-3.js?v=20261225j"></script>
-  <script src="../js/vocab-sets-4.js?v=20261225j"></script>
-  <script src="../js/data-vocab.js?v=20261225j"></script>
-  <script src="../js/vocab-enrichment.js?v=20261225j"></script>
-  <script src="../js/store.js?v=20261225j"></script>
-  <script src="../js/sync.js?v=20261225j"></script>
-  <script src="../js/tts.js?v=20261225j"></script>
-  <script src="../js/dictionary.js?v=20261225j"></script>
-  <script src="../js/speech-ai.js?v=20261225j"></script>
+  <script src="../js/vocab-sets-1.js?v=20261225k"></script>
+  <script src="../js/vocab-sets-2.js?v=20261225k"></script>
+  <script src="../js/vocab-sets-3.js?v=20261225k"></script>
+  <script src="../js/vocab-sets-4.js?v=20261225k"></script>
+  <script src="../js/data-vocab.js?v=20261225k"></script>
+  <script src="../js/vocab-enrichment.js?v=20261225k"></script>
+  <script src="../js/store.js?v=20261225k"></script>
+  <script src="../js/sync.js?v=20261225k"></script>
+  <script src="../js/tts.js?v=20261225k"></script>
+  <script src="../js/dictionary.js?v=20261225k"></script>
+  <script src="../js/speech-ai.js?v=20261225k"></script>
   <script>
     (async function () {
       const log = [];
@@ -134,7 +134,7 @@
           customSets: [{ id: 'custom-mig', title: 'Migrated', isCustom: true, count: 1, words: [vocab[0]] }],
           settings: { theme: 'light', ttsRate: 1.0, ttsAccent: 'en-GB', showTactics: true }
         }));
-        await reloadScript('../js/store.js');
+        await reloadScript('../js/store.js?v=20261225k');
         const migratedState = window.ToeicStore.getState();
         const migratedRaw = JSON.parse(localStorage.getItem('toeic_vocab_v1') || '{}');
         assert('R1/M2: Cold-start migration from legacy key -> toeic_vocab_v1 preserves SRS/XP/customSets, strips R&L, removes legacy key',
@@ -151,7 +151,7 @@
         // Corrupt legacy JSON must NOT wipe legacy storage key
         localStorage.removeItem('toeic_vocab_v1');
         localStorage.setItem(LEGACY_STORAGE_KEY, '{CORRUPT_LEGACY_JSON');
-        await reloadScript('../js/store.js');
+        await reloadScript('../js/store.js?v=20261225k');
         assert('R1/M2: Corrupt legacy JSON preserves legacy key intact without throwing',
           localStorage.getItem(LEGACY_STORAGE_KEY) === '{CORRUPT_LEGACY_JSON' &&
           typeof window.ToeicStore.getState().xp === 'number');
@@ -1870,6 +1870,51 @@
         window.ToeicDictionary._setProvidersForTest(null);
         assert('18g Offline Sentence Translation: translateSentenceEnToVi returns empty string without calling fetch() when offline',
           offlineVi === '' && offlineTranslateFetchCalls === 0);
+
+        // 18h. saveDictionaryWord prepends new word into today's saved-dict-words batch & todayCount excludes deleted words
+        window.ToeicStore.resetAll();
+        window.ToeicStore.saveDictionaryWord({ word: 'resilient', pos: 'adj', ipaUs: '/rɪˈzɪl.jənt/', meaning: 'Kiên cường' });
+        const savedSet18h = window.ToeicStore.getSetById('saved-dict-words');
+        window.ToeicStore.getDailyBatch(savedSet18h);
+        const saved2 = window.ToeicStore.saveDictionaryWord({ word: 'mitigate', pos: 'v', ipaUs: '/ˈmɪt.ɪ.ɡeɪt/', meaning: 'Giảm nhẹ' });
+        const batchAfterSave18h = window.ToeicStore.getDailyBatch(window.ToeicStore.getSetById('saved-dict-words'));
+        window.ToeicStore.reviewVocab(saved2.wordItem.id, 'mastered');
+        const todayCountBeforeDel = window.ToeicStore.getStats().todayCount;
+        window.ToeicStore.removeSavedDictionaryWord('mitigate');
+        const todayCountAfterDel = window.ToeicStore.getStats().todayCount;
+        assert('18h Saved Dict Batch & Valid TodayCount: new saved word prepends to today batch & deleted word drops from todayCount',
+          batchAfterSave18h.words[0]?.id === saved2.wordItem.id &&
+          todayCountBeforeDel === 1 &&
+          todayCountAfterDel === 0);
+
+        // 18i. importJson after resetAll lifts timestamps past resetAt so ToeicSync.mergeStates keeps imported data
+        window.ToeicStore.resetAll();
+        const resetMark18i = window.ToeicStore.getState().resetAt;
+        const oldBackup18i = JSON.stringify({
+          vocab: { [vocab[23].id]: { reps: 2, interval: 4, ease: 2.5, dueAt: 0, status: 'mastered', wrongCount: 0, updatedAt: resetMark18i - 50000 } },
+          trouble: { [vocab[24].id]: { score: 3, wrongCount: 1, lastAt: resetMark18i - 40000 } },
+          dailyBatches: { 'set-1': { date: '2026-12-25', goal: 10, wordIds: [vocab[0].id], createdAt: resetMark18i - 30000 } },
+          updatedAt: resetMark18i - 20000
+        });
+        const imported18i = window.ToeicStore.importJson(oldBackup18i);
+        const remoteResetState18i = { resetAt: resetMark18i, updatedAt: resetMark18i, vocab: {}, trouble: {}, customSets: [], dailyBatches: {} };
+        const merged18i = window.ToeicSync.mergeStates(imported18i, remoteResetState18i);
+        assert('18i ImportJson Post-Reset Safety: imported timestamps exceed resetAt and survive mergeStates',
+          imported18i.vocab[vocab[23].id]?.updatedAt > resetMark18i &&
+          imported18i.trouble[vocab[24].id]?.lastAt > resetMark18i &&
+          merged18i.vocab[vocab[23].id]?.status === 'mastered' &&
+          Boolean(merged18i.trouble[vocab[24].id]) &&
+          Boolean(merged18i.dailyBatches['set-1']));
+
+        // 18j. ToeicTTS.clearCache wipes toeic_dict_audio_cache_v2 and getAudioCacheStats().count === 0
+        localStorage.setItem('toeic_dict_audio_cache_v2', JSON.stringify({ test_cache: { verifiedHuman: true, variants: [] } }));
+        const audioCountBeforeClear = window.ToeicStore.getAudioCacheStats().count;
+        window.ToeicTTS.clearCache();
+        const audioCountAfterClear = window.ToeicStore.getAudioCacheStats().count;
+        assert('18j Audio Cache Clear: ToeicTTS.clearCache wipes toeic_dict_audio_cache_v2 completely',
+          audioCountBeforeClear === 1 &&
+          audioCountAfterClear === 0 &&
+          localStorage.getItem('toeic_dict_audio_cache_v2') === null);
       } finally {
         Storage.prototype.setItem = origSetItem;
         window.fetch = origFetch;
@@ -1905,7 +1950,7 @@
         if (vocabStateBackup === null) localStorage.removeItem('toeic_vocab_v1');
 
         window.ToeicDictionary = origDictRef;
-        await reloadScript('../js/dictionary.js');
+        await reloadScript('../js/dictionary.js?v=20261225k');
       }
 
       const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

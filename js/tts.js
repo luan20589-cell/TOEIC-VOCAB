@@ -1329,8 +1329,12 @@ window.ToeicTTS = (function () {
     utter.onend = () => { if (opts.onEnd) opts.onEnd('tts'); };
     utter.onerror = () => { if (opts.onError) opts.onError('tts'); };
 
-    synth.speak(utter);
-    return true;
+    try {
+      synth.speak(utter);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   function buildCandidatePlaybackQueue(entry, preferredAccent) {
@@ -1619,6 +1623,14 @@ window.ToeicTTS = (function () {
     return true;
   }
 
+  function clearCache() {
+    dictCache = {};
+    failedAudioUrls.clear();
+    try {
+      localStorage.removeItem(DICT_CACHE_KEY);
+    } catch (_) {}
+  }
+
   function _setProvidersForTest(mockFns) {
     testProviders = mockFns || null;
     failedAudioUrls.clear();
@@ -1636,6 +1648,7 @@ window.ToeicTTS = (function () {
     lookupDictionary,
     getCachedAccentStatus,
     resolveTargetIPA,
+    clearCache,
     stop,
     getLastSource: () => lastAudioSource,
     getLastStatus: () => lastStatus,

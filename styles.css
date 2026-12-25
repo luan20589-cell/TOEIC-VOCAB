@@ -2371,8 +2371,8 @@ h3 { margin: 0 0 var(--space-2); font-size: 1rem; font-weight: 600; }
     padding: var(--space-3);
   }
   .compact-pron-card .ph-pill {
-    min-height: 40px;
-    min-width: 40px;
+    min-height: 44px;
+    min-width: 44px;
     padding: 4px 10px;
   }
   .compact-pron-card .ph-pill.stress {

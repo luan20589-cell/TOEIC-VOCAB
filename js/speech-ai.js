@@ -2549,22 +2549,30 @@ Return ONLY valid JSON with this exact schema:
   ]
 }`;
 
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{
-                parts: [
-                  { text: prompt },
-                  { inline_data: { mime_type: rec.audioBlob.type || 'audio/webm', data: b64 } }
-                ]
-              }],
-              generationConfig: { responseMimeType: 'application/json', temperature: 0.2 }
-            })
-          }
-        );
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
+        let res;
+        try {
+          res = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: ctrl ? ctrl.signal : undefined,
+              body: JSON.stringify({
+                contents: [{
+                  parts: [
+                    { text: prompt },
+                    { inline_data: { mime_type: rec.audioBlob.type || 'audio/webm', data: b64 } }
+                  ]
+                }],
+                generationConfig: { responseMimeType: 'application/json', temperature: 0.2 }
+              })
+            }
+          );
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
         if (!res.ok) throw new Error(`Gemini ${res.status}`);
         const data = await res.json();
         const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
@@ -2928,10 +2936,13 @@ Target TOEIC word: "${wordItem.word}" (${wordItem.pos}) - Vietnamese meaning: "$
 Learner's sentence: "${sentence}"
 Check ALL grammar, tense, subject-verb agreement, article (a/an/the), preposition, word form, and spelling errors. If there are ANY grammar errors, lower the score accordingly (<=75 for 1 error, <=55 for 2+ errors) and provide the exact grammatically corrected version of the learner's sentence in "corrected".
 Return ONLY valid JSON: {"score":<0-100>,"isCorrect":<bool>,"termUsed":<bool>,"cefr":"<A1|A2|B1|B2|C1>","tone":"<short Vietnamese label>","errors":[{"wrong":"...","fix":"...","reason":"concise Vietnamese explanation"}],"corrected":"<exact corrected English sentence>","tip":"<concise Vietnamese feedback>"}`;
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
       try {
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: ctrl ? ctrl.signal : undefined,
           body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.2 } })
         });
         if (!res.ok) throw new Error(`API ${res.status}`);
@@ -2941,6 +2952,9 @@ Return ONLY valid JSON: {"score":<0-100>,"isCorrect":<bool>,"termUsed":<bool>,"c
           return Object.assign({ source: 'gemini', errors: [], exampleRef: wordItem?.example || '' }, parsed);
         }
       } catch (_) { /* fall through to LanguageTool */ }
+      finally {
+        if (timer) clearTimeout(timer);
+      }
     }
 
     // Tier 2: Free LanguageTool Public API (do not overwrite valid LanguageTool verdict with local regex rules)

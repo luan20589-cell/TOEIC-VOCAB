@@ -140,7 +140,7 @@ window.ToeicStore = (function () {
         : [];
       clean[setId] = {
         date: b.date,
-        goal: Math.max(1, Math.min(200, Number(b.goal) || 25)),
+        goal: Math.max(1, Math.min(200, Math.round(Number(b.goal) || 25))),
         wordIds,
         createdAt: Number(b.createdAt) || Date.now()
       };
@@ -159,7 +159,7 @@ window.ToeicStore = (function () {
     }
 
     return {
-      dailyGoal: Math.max(1, Math.min(200, Number(src.dailyGoal) || base.dailyGoal)),
+      dailyGoal: Math.max(1, Math.min(200, Math.round(Number(src.dailyGoal) || base.dailyGoal))),
       streak: Math.max(0, Number(src.streak) || 0),
       xp: Math.max(0, Number(src.xp) || 0),
       bestDashScore: Math.max(0, Number(src.bestDashScore) || 0),
@@ -652,7 +652,7 @@ window.ToeicStore = (function () {
 
   function getDailyBatch(setObj) {
     const today = todayStr();
-    const goal = Math.max(1, Math.min(200, Number(state.dailyGoal) || 25));
+    const goal = Math.max(1, Math.min(200, Math.round(Number(state.dailyGoal) || 25)));
     if (!setObj || !setObj.id || setObj.isVirtual || !Array.isArray(setObj.words) || !setObj.words.length) {
       return { words: [], date: today, goal, remainingUnstudied: 0 };
     }
@@ -726,7 +726,7 @@ window.ToeicStore = (function () {
 
   function advanceDailyBatch(setObj) {
     const today = todayStr();
-    const goal = Math.max(1, Math.min(200, Number(state.dailyGoal) || 25));
+    const goal = Math.max(1, Math.min(200, Math.round(Number(state.dailyGoal) || 25)));
     if (!setObj || !setObj.id || setObj.isVirtual || !Array.isArray(setObj.words) || !setObj.words.length) {
       return { words: [], date: today, goal, remainingUnstudied: 0 };
     }
@@ -1220,6 +1220,13 @@ window.ToeicStore = (function () {
     }
     setObj.count = setObj.words.length;
     if (isPlainObject(state.deletedSavedDictWords)) delete state.deletedSavedDictWords[wordItem.id];
+    const today = todayStr();
+    if (isPlainObject(state.dailyBatches) && state.dailyBatches[SAVED_DICT_SET_ID] && state.dailyBatches[SAVED_DICT_SET_ID].date === today && Array.isArray(state.dailyBatches[SAVED_DICT_SET_ID].wordIds)) {
+      if (!state.dailyBatches[SAVED_DICT_SET_ID].wordIds.includes(wordItem.id)) {
+        state.dailyBatches[SAVED_DICT_SET_ID].wordIds.unshift(wordItem.id);
+        state.dailyBatches[SAVED_DICT_SET_ID].createdAt = Date.now();
+      }
+    }
     save();
     return { saved: true, wordItem, setObj };
   }
@@ -1329,7 +1336,7 @@ window.ToeicStore = (function () {
   }
 
   function setDailyGoal(goal) {
-    state.dailyGoal = Math.max(1, Math.min(200, Number(goal) || 25));
+    state.dailyGoal = Math.max(1, Math.min(200, Math.round(Number(goal) || 25)));
     save();
   }
 
@@ -1362,7 +1369,7 @@ window.ToeicStore = (function () {
     const today = todayStr();
 
     const todayMasteredIds = Array.isArray(state.masteredLog?.[today])
-      ? state.masteredLog[today].filter(id => state.vocab[id]?.status === 'mastered')
+      ? state.masteredLog[today].filter(id => validIds.has(id) && state.vocab[id]?.status === 'mastered')
       : [];
 
     let effectiveStreak = state.streak || 0;
@@ -1429,10 +1436,53 @@ window.ToeicStore = (function () {
       throw new Error('File sao lưu không hợp lệ.');
     }
     const existingKey = state.settings && state.settings.geminiApiKey ? state.settings.geminiApiKey : '';
+    const prevResetAt = Math.max(0, Number(state.resetAt) || 0);
     state = normalizeState(parsed);
+    const floorTs = Math.max(prevResetAt, Number(state.resetAt) || 0);
+    const now = Math.max(Date.now(), floorTs + 1);
+    state.resetAt = floorTs;
+
+    if (floorTs > 0) {
+      if (isPlainObject(state.vocab)) {
+        Object.keys(state.vocab).forEach(id => {
+          const rec = state.vocab[id];
+          if (rec && (Number(rec.updatedAt) || 0) <= floorTs) rec.updatedAt = now;
+        });
+      }
+      if (isPlainObject(state.trouble)) {
+        Object.keys(state.trouble).forEach(id => {
+          const rec = state.trouble[id];
+          if (rec && (Number(rec.lastAt) || 0) <= floorTs) rec.lastAt = now;
+          if (isPlainObject(state.troubleResolvedAt)) delete state.troubleResolvedAt[id];
+        });
+      }
+      if (Array.isArray(state.customSets)) {
+        state.customSets.forEach(s => {
+          if (!s || !s.id) return;
+          if (s.id === SAVED_DICT_SET_ID) {
+            (s.words || []).forEach(w => {
+              if (!w || !w.id) return;
+              if ((Number(w.savedAt) || 0) <= floorTs) w.savedAt = now;
+              if (isPlainObject(state.deletedSavedDictWords)) delete state.deletedSavedDictWords[w.id];
+            });
+          } else {
+            if ((Number(s.updatedAt || s.createdAt) || 0) <= floorTs) s.updatedAt = now;
+            if (isPlainObject(state.deletedCustomSetIds)) delete state.deletedCustomSetIds[s.id];
+          }
+        });
+      }
+      if (isPlainObject(state.dailyBatches)) {
+        Object.keys(state.dailyBatches).forEach(sid => {
+          const b = state.dailyBatches[sid];
+          if (b && (Number(b.createdAt) || 0) <= floorTs) b.createdAt = now;
+        });
+      }
+    }
+
     if (!state.settings.geminiApiKey && existingKey) {
       state.settings.geminiApiKey = existingKey;
     }
+    state.updatedAt = now;
     save();
     return state;
   }
