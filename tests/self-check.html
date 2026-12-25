@@ -1457,6 +1457,7 @@
           pmAfterHard.status === 'mastered' &&
           window.ToeicStore.getState().vocab[pmWordId]?.status === 'mastered' &&
           keptKeyAfterImport === 'my-local-gemini-key');
+        window.ToeicStore.updateSettings({ geminiApiKey: '' });
 
         // 16d. evaluateSentenceLocally has zero false positives on valid English sentences & still catches broken grammar
         const validGrammarCases = [
@@ -1587,6 +1588,58 @@
           filledMadeOf === 'These reusable shipping crates will be made of recycled aluminum.' &&
           filledSpec === 'Our consulting teams specialize in supply-chain optimization.' &&
           filledLookUp === 'Junior analysts often look up to somebody for career guidance and inspiration.');
+
+        // 16h. mergeStates preserves newest-first ordering for saved-dict-words & customSets
+        const ordBase = tBase + 20000;
+        const mergedOrderSets = window.ToeicSync.mergeStates(
+          {
+            updatedAt: ordBase + 2000,
+            customSets: [
+              { id: 'custom-newest', title: 'Newest Local Set', isCustom: true, createdAt: ordBase + 2000, updatedAt: ordBase + 2000, words: [{ id: 'nw1', word: 'Fresh', meaning: 'Mới' }] }
+            ]
+          },
+          {
+            updatedAt: ordBase + 1000,
+            customSets: [
+              { id: 'custom-older', title: 'Older Remote Set', isCustom: true, createdAt: ordBase + 500, updatedAt: ordBase + 500, words: [{ id: 'ow1', word: 'Old', meaning: 'Cũ' }] }
+            ]
+          }
+        );
+        const mergedOrderSaved = window.ToeicSync.mergeStates(
+          {
+            updatedAt: ordBase + 3000,
+            customSets: [
+              {
+                id: 'saved-dict-words',
+                title: 'Saved',
+                isCustom: true,
+                isSavedDict: true,
+                count: 1,
+                words: [{ id: 'dict_newest', word: 'Expedite', meaning: 'Đẩy nhanh', savedAt: ordBase + 3000 }]
+              }
+            ]
+          },
+          {
+            updatedAt: ordBase + 1000,
+            customSets: [
+              {
+                id: 'saved-dict-words',
+                title: 'Saved',
+                isCustom: true,
+                isSavedDict: true,
+                count: 1,
+                words: [{ id: 'dict_older', word: 'Mitigate', meaning: 'Giảm nhẹ', savedAt: ordBase + 500 }]
+              }
+            ]
+          }
+        );
+        const mergedSavedList = (mergedOrderSaved.customSets || []).find(s => s.id === 'saved-dict-words');
+        assert('16h Sync Ordering: newest customSet & newest saved dictionary word stay at index 0 after merge',
+          mergedOrderSets.customSets[0]?.id === 'custom-newest' &&
+          mergedOrderSets.customSets[1]?.id === 'custom-older' &&
+          mergedOrderSaved.customSets[0]?.id === 'saved-dict-words' &&
+          mergedSavedList?.words[0]?.id === 'dict_newest' &&
+          mergedSavedList?.words[1]?.id === 'dict_older');
       } finally {
         Storage.prototype.setItem = origSetItem;
         window.fetch = origFetch;
@@ -1617,6 +1670,7 @@
         else localStorage.setItem('toeic_dict_audio_cache_v2', audioCacheBackup);
 
         window.ToeicStore = origStoreRef;
+        window.ToeicStore.updateSettings({ geminiApiKey: '' });
         window.ToeicStore.importJson(storeExportBackup);
         if (vocabStateBackup === null) localStorage.removeItem('toeic_vocab_v1');
 

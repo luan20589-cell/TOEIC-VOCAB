@@ -193,19 +193,22 @@ window.ToeicSync = (function () {
         setsMap.set(s.id, JSON.parse(JSON.stringify(s)));
         return;
       }
+      const prevTs = Number(prev.updatedAt || prev.createdAt) || 0;
+      const nextTs = Number(s.updatedAt || s.createdAt) || 0;
       const wordMap = new Map();
       [...(prev.words || []), ...s.words].forEach(w => {
         if (!isPlainObject(w) || !w.id) return;
         const existingW = wordMap.get(w.id);
-        if (!existingW || (Number(w.savedAt) || 0) >= (Number(existingW.savedAt) || 0)) {
+        if (!existingW || (Number(w.savedAt) || 0) > (Number(existingW.savedAt) || 0)) {
           wordMap.set(w.id, Object.assign({}, w));
         }
       });
       const words = Array.from(wordMap.values());
-      setsMap.set(s.id, Object.assign({}, prev, s, { words, count: words.length }));
+      const mergedMeta = nextTs > prevTs ? Object.assign({}, prev, s) : Object.assign({}, s, prev);
+      setsMap.set(s.id, Object.assign(mergedMeta, { words, count: words.length }));
     };
-    (Array.isArray(rem.customSets) ? rem.customSets : []).forEach(mergeSet);
     (Array.isArray(loc.customSets) ? loc.customSets : []).forEach(mergeSet);
+    (Array.isArray(rem.customSets) ? rem.customSets : []).forEach(mergeSet);
 
     const savedDict = setsMap.get('saved-dict-words');
     if (savedDict && Array.isArray(savedDict.words)) {
@@ -215,8 +218,15 @@ window.ToeicSync = (function () {
         const delTs = Number(deletedSavedDictWords[w.id]) || 0;
         return !(delTs > 0 && delTs >= savedTs);
       });
+      savedDict.words.sort((a, b) => (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0));
       savedDict.count = savedDict.words.length;
     }
+
+    const customSets = Array.from(setsMap.values()).sort((a, b) => {
+      if (a.id === 'saved-dict-words' && b.id !== 'saved-dict-words') return -1;
+      if (b.id === 'saved-dict-words' && a.id !== 'saved-dict-words') return 1;
+      return (Number(b.updatedAt || b.createdAt) || 0) - (Number(a.updatedAt || a.createdAt) || 0);
+    });
 
     const dictHistory = [];
     const seenDict = new Set();
@@ -262,7 +272,7 @@ window.ToeicSync = (function () {
       masteredLog,
       vocab,
       trouble,
-      customSets: Array.from(setsMap.values()),
+      customSets,
       dictHistory,
       speakingHistory,
       weakPhonemes,
