@@ -2992,7 +2992,7 @@ Return ONLY valid JSON: {"score":<0-100>,"isCorrect":<bool>,"termUsed":<bool>,"c
       ]);
     }
     if (pos === 'adj') {
-      const adjArt = (/^[aeiou]/i.test(lowerW) && !/^(uni|use|user|useful|usual|euro|one|once)/i.test(lowerW)) ? 'an' : 'a';
+      const adjArt = (/^(?:[aeiou]|hon(?:est|or|our)|hour)/i.test(lowerW) && !/^(uni|use|user|useful|usual|euro|one|once)/i.test(lowerW)) ? 'an' : 'a';
       return pickUnique([
         `Management requested ${adjArt} ${lowerW} approach for the upcoming project phase.`,
         `Supervisors noted that ${lowerW} procedures help clients and partners stay fully aligned.`,

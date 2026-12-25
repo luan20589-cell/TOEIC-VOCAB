@@ -992,6 +992,7 @@
     ui.spkTipPhoneme = null;
     ui.spkTipCardId = '';
     ui.fromGlobalSrs = false;
+    ui._lastScrolledModeKey = '';
     resetSrsSessionMeta();
     if (view === 'trouble') {
       ui.troubleBackView = ui.view === 'mysets' ? 'mysets' : 'home';
@@ -1036,6 +1037,7 @@
     ui.listMicResult = null;
     ui.spkTipPhoneme = null;
     ui.spkTipCardId = '';
+    ui._lastScrolledModeKey = '';
     resetSrsSessionMeta();
     resetOverviewSessionMeta();
     initSetMode(setObj, mode);
@@ -1187,7 +1189,7 @@
           AI.resolvePhraseIPA(firstSpk.word, firstSpk.ipa, { allowApiLookup: false }).then(r => {
             if (ui.setMode === 'speaking' && ui.spkItems[ui.spkIndex]?.id === firstSpk.id && ui.spkStage === 'word') {
               ui.spkResolved = r;
-              render();
+              if (!ui.spkRecording && !ui.spkGrading) render();
             }
           });
         }
@@ -1520,8 +1522,9 @@
       const modeScrollKey = `${ui.activeSetId}:${ui.setMode}`;
       if (modeBar && activeChip && ui._lastScrolledModeKey !== modeScrollKey) {
         ui._lastScrolledModeKey = modeScrollKey;
-        const targetLeft = Math.max(0, activeChip.offsetLeft - (modeBar.clientWidth - activeChip.offsetWidth) / 2);
-        modeBar.scrollLeft = targetLeft;
+        const barRect = modeBar.getBoundingClientRect();
+        const chipRect = activeChip.getBoundingClientRect();
+        modeBar.scrollLeft = Math.max(0, modeBar.scrollLeft + (chipRect.left - barRect.left) - (modeBar.clientWidth - chipRect.width) / 2);
       }
     }
   }
@@ -2993,14 +2996,16 @@
       const dedicatedEx = ui.fcExamplesMap[exKey];
       const resolvedVi = exactMatch?.vi || dedicatedEx?.vi || '';
 
-      if (resolvedVi) {
-        sentenceViHtml = `<div class="fc-example-vi" style="margin-top:4px;">${esc(resolvedVi)}</div>`;
-      } else if (!dedicatedEx && Dictionary && typeof Dictionary.translateSentenceEnToVi === 'function') {
+      sentenceViHtml = `<div id="spk-sentence-vi" data-word-id="${esc(t.id)}" class="fc-example-vi" style="margin-top:4px;">${resolvedVi ? esc(resolvedVi) : ''}</div>`;
+      if (!resolvedVi && !dedicatedEx && Dictionary && typeof Dictionary.translateSentenceEnToVi === 'function') {
         ui.fcExamplesMap[exKey] = { loading: true, attempted: false, vi: '' };
         Dictionary.translateSentenceEnToVi(t.example).then(viText => {
           ui.fcExamplesMap[exKey] = { loading: false, attempted: true, vi: viText || '' };
           if (viText && ui.view === 'set' && ui.setMode === 'speaking' && ui.spkStage === 'sentence' && ui.spkItems[ui.spkIndex]?.id === t.id) {
-            render();
+            const slot = document.getElementById('spk-sentence-vi');
+            if (slot && slot.dataset.wordId === t.id) {
+              slot.textContent = viText;
+            }
           }
         }).catch(() => {
           ui.fcExamplesMap[exKey] = { loading: false, attempted: true, vi: '' };
@@ -3802,19 +3807,19 @@
         isVietnameseQuery: true,
         toeicSuggestions: viMatches
       };
-      if (ui.view === 'dictionary') render();
+      if (ui.view === 'dictionary') render({ scrollTop: true });
       return;
     }
 
     // Exact local TOEIC word: render immediately, then silently enrich online in background
-    const localExact = (Dictionary && typeof Dictionary.findToeicMatch === 'function' ? Dictionary.findToeicMatch(query) : null) || findWordByText(query);
+    const localExact = findWordByText(query);
     if (localExact) {
       ui.fullDictResult = buildImmediateToeicDictEntry(localExact);
       ui.fullDictLoading = false;
       if (typeof Store.recordDictHistory === 'function') {
         Store.recordDictHistory(localExact.word);
       }
-      if (ui.view === 'dictionary') render();
+      if (ui.view === 'dictionary') render({ scrollTop: true });
 
       if (Dictionary && typeof Dictionary.lookup === 'function') {
         Dictionary.lookup(query).then(enriched => {
@@ -3873,7 +3878,7 @@
           if (resultsEl && document.activeElement?.id === 'full-dict-input') {
             resultsEl.innerHTML = renderFullDictionaryResultHtml();
           } else {
-            render();
+            render({ scrollTop: true });
           }
         }
       }
@@ -4768,7 +4773,7 @@
           <h2>Học tập &amp; Giọng đọc</h2>
           <div style="display:grid; gap:var(--space-3);">
             <label>Mục tiêu từ thuộc / ngày
-              <input id="daily-goal-input" class="input" type="number" min="5" max="200" step="5" value="${state.dailyGoal}" style="width:100%; margin-top:6px;" />
+              <input id="daily-goal-input" class="input" type="number" min="1" max="200" step="1" value="${state.dailyGoal}" style="width:100%; margin-top:6px;" />
             </label>
             <label>Giọng đọc
               <select id="accent-select" class="select" style="width:100%; margin-top:6px;">
@@ -5074,9 +5079,10 @@
   /* ========================================================================
      MAIN RENDER & EVENT HANDLERS
      ======================================================================== */
-  function render() {
+  function render(opts = {}) {
+    const forceScrollTop = Boolean(opts && opts.scrollTop === true);
     const nextViewKey = `${ui.view}:${ui.view === 'set' ? `${ui.activeSetId}:${ui.setMode}` : ''}`;
-    const sameView = ui._lastRenderedViewKey === nextViewKey;
+    const sameView = !forceScrollTop && ui._lastRenderedViewKey === nextViewKey;
     const prevScrollY = sameView ? (window.scrollY || window.pageYOffset || 0) : 0;
     const prevModeBarScrollLeft = sameView ? (viewRoot.querySelector('.mode-bar-grouped')?.scrollLeft ?? null) : null;
     ui._lastRenderedViewKey = nextViewKey;
@@ -5092,7 +5098,9 @@
     else if (ui.view === 'trouble') renderTroubleDrill();
     else if (ui.view === 'settings') renderSettings();
 
-    if (sameView) {
+    if (forceScrollTop) {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } else if (sameView) {
       if (prevModeBarScrollLeft !== null) {
         const nextModeBar = viewRoot.querySelector('.mode-bar-grouped');
         if (nextModeBar) nextModeBar.scrollLeft = prevModeBarScrollLeft;
@@ -5261,7 +5269,7 @@
         showToast(`Đã xóa "${wText}" khỏi Bộ từ đã lưu.`);
         const setObj = Store.getSetById(ui.activeSetId);
         if (setObj) {
-          ui.fcWords = [...setObj.words];
+          ui.fcWords = getOverviewWordsForSet(setObj).words;
           ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
           ui.fcFlipped = false;
           ui.fcMicResult = null;
@@ -5337,6 +5345,15 @@
       e.stopPropagation();
       const mastered = Store.toggleMastered(btn.dataset.id);
       showToast(mastered ? 'Đã đánh dấu từ này là Đã thuộc!' : 'Đã chuyển về Đang học.');
+      if (ui.view === 'set' && ui.activeSetId === 'virtual-weak') {
+        const setObj = Store.getSetById('virtual-weak');
+        if (setObj) {
+          ui.fcWords = [...setObj.words];
+          ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
+          ui.fcFlipped = false;
+          ui.fcMicResult = null;
+        }
+      }
       render();
       return;
     }
@@ -5421,8 +5438,10 @@
           flipActiveFlashcard(true);
           autoPlayTimer = setTimeout(() => {
             if (!ui.fcAutoPlay) return;
+            clearAudioStatus();
             ui.fcIndex = (ui.fcIndex + 1) % ui.fcWords.length;
             ui.fcFlipped = false;
+            ui.fcMicResult = null;
             ui.fcFamilyPreview = null;
             render();
             step();
@@ -5812,7 +5831,7 @@
       clearAudioStatus();
       ui.pairsTab = btn.dataset.tab;
       if (ui.pairsTab === 'quiz' && !ui.pairsQuizItems.length) initPairsQuiz();
-      render();
+      render({ scrollTop: true });
       return;
     }
     if (act === 'pairs-filter') {
@@ -5911,7 +5930,7 @@
         req.then(r => {
           if (ui.setMode === 'speaking' && ui.spkItems[ui.spkIndex]?.id === t.id && ui.spkStage === reqStage) {
             ui.spkResolved = r;
-            render();
+            if (!ui.spkRecording && !ui.spkGrading) render();
           }
         }).catch(() => {});
       }
@@ -5969,7 +5988,7 @@
         req.then(r => {
           if (ui.setMode === 'speaking' && ui.spkItems[ui.spkIndex]?.id === nextItem.id && ui.spkStage === reqStage) {
             ui.spkResolved = r;
-            render();
+            if (!ui.spkRecording && !ui.spkGrading) render();
           }
         }).catch(() => {});
       }
@@ -6598,6 +6617,7 @@
         ui.dashTimeLeftMs = Math.min(ui.dashTimeLeftMs, ui.dashDurationMs);
       }
     } else if (e.target.id === 'custom-spk-input') {
+      customSpkReqId++;
       ui.customSpkText = e.target.value;
       clearTimeout(ui._customSpkDebounce);
       const snapshotText = ui.customSpkText.trim();
@@ -6808,6 +6828,19 @@
     }
   });
 
+  // Auto-pause active timed games (Word Dash / Match) when leaving the browser tab
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      if (ui.view === 'set' && ui.setMode === 'dash' && ui.dashActive && !ui.dashOver && !ui.dashPaused) {
+        ui.dashPaused = true;
+        clearDashTimer();
+        render();
+      } else if (ui.view === 'set' && ui.setMode === 'match' && !ui.matchComplete) {
+        clearMatchTimer();
+      }
+    }
+  });
+
   if (window.ToeicSync) {
     let lastAppliedSeq = Number(window.ToeicSync.getStatus?.().remoteAppliedSeq) || 0;
     window.ToeicSync.onChange(snap => {
@@ -6831,6 +6864,19 @@
         if (!isTyping && !isMicBusy && !isDashLive && !isSrsInProgress && !isOverviewInProgress) {
           if (ui.view === 'trouble' && ui.troubleIndex === 0 && ui.troubleSelected === null && !ui.troubleResult) {
             initTroubleSession();
+          } else if (ui.view === 'set') {
+            const setObj = Store.getSetById(ui.activeSetId);
+            if (setObj) {
+              if (ui.setMode === 'srs') {
+                const dueRes = Store.getSrsDueQueue ? Store.getSrsDueQueue(setObj.words, 20) : { items: [], totalDue: 0 };
+                ui.srsTotalDue = dueRes.totalDue;
+                ui.fcWords = dueRes.items.map(w => Object.assign({}, w));
+                ui.fcIndex = 0;
+              } else if (ui.setMode === 'overview') {
+                ui.fcWords = getOverviewWordsForSet(setObj).words;
+                ui.fcIndex = ui.fcWords.length ? Math.min(ui.fcIndex, ui.fcWords.length - 1) : 0;
+              }
+            }
           }
           render();
         }

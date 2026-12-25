@@ -16,17 +16,17 @@
   <div id="results">Đang chạy kiểm tra...</div>
 
   <!-- TOEIC VOCAB Static Modules (strict SPEC.md load order) -->
-  <script src="../js/vocab-sets-1.js?v=20261225d"></script>
-  <script src="../js/vocab-sets-2.js?v=20261225d"></script>
-  <script src="../js/vocab-sets-3.js?v=20261225d"></script>
-  <script src="../js/vocab-sets-4.js?v=20261225d"></script>
-  <script src="../js/data-vocab.js?v=20261225d"></script>
-  <script src="../js/vocab-enrichment.js?v=20261225d"></script>
-  <script src="../js/store.js?v=20261225h"></script>
-  <script src="../js/sync.js?v=20261225f"></script>
-  <script src="../js/tts.js?v=20261225h"></script>
-  <script src="../js/dictionary.js?v=20261225i"></script>
-  <script src="../js/speech-ai.js?v=20261225d"></script>
+  <script src="../js/vocab-sets-1.js?v=20261225j"></script>
+  <script src="../js/vocab-sets-2.js?v=20261225j"></script>
+  <script src="../js/vocab-sets-3.js?v=20261225j"></script>
+  <script src="../js/vocab-sets-4.js?v=20261225j"></script>
+  <script src="../js/data-vocab.js?v=20261225j"></script>
+  <script src="../js/vocab-enrichment.js?v=20261225j"></script>
+  <script src="../js/store.js?v=20261225j"></script>
+  <script src="../js/sync.js?v=20261225j"></script>
+  <script src="../js/tts.js?v=20261225j"></script>
+  <script src="../js/dictionary.js?v=20261225j"></script>
+  <script src="../js/speech-ai.js?v=20261225j"></script>
   <script>
     (async function () {
       const log = [];
@@ -1843,6 +1843,33 @@
           mergedBatchesState.dailyBatches['set-1']?.wordIds[0] === 'a' &&
           mergedBatchesState.dailyBatches['set-2']?.wordIds[0] === 'newer' &&
           !mergedBatchesState.dailyBatches['set-stale']);
+
+        // 18f. recordTrouble('grammar') increments quizErrors matching total, and setDailyGoal(7) persists 7 (min=1)
+        window.ToeicStore.resetAll();
+        const w18f = vocab[22].id;
+        window.ToeicStore.recordTrouble(w18f, 'grammar');
+        const ts18f = window.ToeicStore.getTroubleStats();
+        window.ToeicStore.setDailyGoal(7);
+        const goal7 = window.ToeicStore.getState().dailyGoal;
+        window.ToeicStore.setDailyGoal(1);
+        const goal1 = window.ToeicStore.getState().dailyGoal;
+        assert('18f Grammar Trouble & DailyGoal 1-200: grammar counts in quizErrors & setDailyGoal(7)/(1) accepted',
+          ts18f.total === 1 &&
+          ts18f.quizErrors === 1 &&
+          goal7 === 7 &&
+          goal1 === 1);
+
+        // 18g. translateSentenceEnToVi returns '' immediately when offline without calling fetch()
+        let offlineTranslateFetchCalls = 0;
+        window.ToeicDictionary._setProvidersForTest({
+          isOnline: () => false,
+          fetch: async () => { offlineTranslateFetchCalls++; return new Response('{}', { status: 200 }); },
+          lookupAudio: async () => null
+        });
+        const offlineVi = await window.ToeicDictionary.translateSentenceEnToVi('The report is due tomorrow.');
+        window.ToeicDictionary._setProvidersForTest(null);
+        assert('18g Offline Sentence Translation: translateSentenceEnToVi returns empty string without calling fetch() when offline',
+          offlineVi === '' && offlineTranslateFetchCalls === 0);
       } finally {
         Storage.prototype.setItem = origSetItem;
         window.fetch = origFetch;

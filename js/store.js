@@ -1,4 +1,4 @@
-// LocalStorage Store — 4-Level SM-2 SRS, Trouble Queue, Saved Dictionary Words, Custom Sets & Streak
+// LocalStorage Store — 5-Level SM-2 SRS, Trouble Queue, Saved Dictionary Words, Custom Sets & Streak
 window.ToeicStore = (function () {
   const STORAGE_KEY = 'toeic_vocab_v1';
   const LEGACY_STORAGE_KEY = 'toeic_' + ['open', 'quiz'].join('') + '_v2'; // migrates legacy browser data
@@ -140,7 +140,7 @@ window.ToeicStore = (function () {
         : [];
       clean[setId] = {
         date: b.date,
-        goal: Math.max(5, Math.min(200, Number(b.goal) || 25)),
+        goal: Math.max(1, Math.min(200, Number(b.goal) || 25)),
         wordIds,
         createdAt: Number(b.createdAt) || Date.now()
       };
@@ -159,7 +159,7 @@ window.ToeicStore = (function () {
     }
 
     return {
-      dailyGoal: Math.max(5, Math.min(200, Number(src.dailyGoal) || base.dailyGoal)),
+      dailyGoal: Math.max(1, Math.min(200, Number(src.dailyGoal) || base.dailyGoal)),
       streak: Math.max(0, Number(src.streak) || 0),
       xp: Math.max(0, Number(src.xp) || 0),
       bestDashScore: Math.max(0, Number(src.bestDashScore) || 0),
@@ -286,7 +286,7 @@ window.ToeicStore = (function () {
       speakFails: (prev?.speakFails || 0) + (normReason === 'speaking' ? 1 : 0),
       srsLapses: (prev?.srsLapses || 0) + (normReason === 'srs' ? 1 : 0),
       quizErrors: (prev?.quizErrors || 0) + (
-        normReason === 'quiz' || normReason === 'match' || normReason === 'context' ? 1 : 0
+        normReason === 'quiz' || normReason === 'match' || normReason === 'context' || normReason === 'grammar' ? 1 : 0
       ),
       streakCorrect: 0,
       lastAt: Date.now()
@@ -652,7 +652,7 @@ window.ToeicStore = (function () {
 
   function getDailyBatch(setObj) {
     const today = todayStr();
-    const goal = Math.max(5, Math.min(200, Number(state.dailyGoal) || 25));
+    const goal = Math.max(1, Math.min(200, Number(state.dailyGoal) || 25));
     if (!setObj || !setObj.id || setObj.isVirtual || !Array.isArray(setObj.words) || !setObj.words.length) {
       return { words: [], date: today, goal, remainingUnstudied: 0 };
     }
@@ -726,7 +726,7 @@ window.ToeicStore = (function () {
 
   function advanceDailyBatch(setObj) {
     const today = todayStr();
-    const goal = Math.max(5, Math.min(200, Number(state.dailyGoal) || 25));
+    const goal = Math.max(1, Math.min(200, Number(state.dailyGoal) || 25));
     if (!setObj || !setObj.id || setObj.isVirtual || !Array.isArray(setObj.words) || !setObj.words.length) {
       return { words: [], date: today, goal, remainingUnstudied: 0 };
     }
@@ -1329,7 +1329,7 @@ window.ToeicStore = (function () {
   }
 
   function setDailyGoal(goal) {
-    state.dailyGoal = Math.max(5, Math.min(200, Number(goal) || 25));
+    state.dailyGoal = Math.max(1, Math.min(200, Number(goal) || 25));
     save();
   }
 

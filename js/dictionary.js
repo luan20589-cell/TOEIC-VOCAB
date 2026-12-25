@@ -1046,6 +1046,7 @@ window.ToeicDictionary = (function () {
   }
 
   async function translateSentenceEnToVi(sentence) {
+    if (!isOnline()) return '';
     const clean = String(sentence || '').replace(/\s+/g, ' ').trim();
     if (!clean) return '';
     try {
